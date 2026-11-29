@@ -115,6 +115,7 @@ fn site_router(storage: Storage, license: Arc<RwLock<LicenseStatus>>) -> axum::R
             "voltrus/widgets",
         )),
         modbus_pool: Arc::new(voltrus::modbus::ModbusPool::new()),
+        collab: Default::default(),
     };
     voltrus::api::create_router(state)
 }
