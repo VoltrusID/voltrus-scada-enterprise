@@ -501,7 +501,7 @@ All keys below live under `sso:` except the three top-level `oidc_*` keys.
 | `groups_attribute`, `email_attribute`, `display_name_attribute` | | Attribute names |
 | `name_id_format` | unspecified | NameID format requested |
 | `allow_idp_initiated` | `false` | Accept responses without `InResponseTo` (IdP-initiated) |
-| `allow_sha1` | `false` | Accept RSA-SHA1 signatures |
+| `allow_sha1` | | Removed: ignored, with a warning at startup. SHA-1 is always refused (see below) |
 | `clock_skew_secs` | `60` | Tolerance on `NotBefore`/`NotOnOrAfter` |
 | `sign_authn_requests` + `sp_private_key`/`_file`/`_env`, `sp_certificate`/`_file` | `false` | Sign the AuthnRequest (RSA-SHA256) and publish the certificate in SP metadata |
 
@@ -512,6 +512,19 @@ assertions; Issuer = IdP; Destination and Recipient = our ACS; our entity ID in 
 AudienceRestriction; time conditions; `InResponseTo` naming a login this server
 started in the same browser (10 minutes, once); each assertion ID accepted once.
 Not supported: encrypted assertions, ECDSA signatures, SAML logout, artifact binding.
+
+**SHA-1 is refused.** A response or assertion signed with RSA-SHA1, or whose
+reference uses a SHA-1 digest, is rejected with "SHA-1 is not accepted: the IdP
+must sign with SHA-256 or stronger". Configure the IdP to sign with RSA-SHA256
+(ADFS: the relying party trust's secure hash algorithm; Keycloak: the client's
+signature algorithm; Shibboleth: the default since v3) and use SHA-256 digests.
+
+> **Upgrading:** releases before this change accepted SHA-1 when `allow_sha1:
+> true` was set. That setting is now ignored (a warning is logged at startup),
+> so an IdP that still signs with SHA-1 stops working: its users cannot sign in
+> with SAML until the IdP is switched to SHA-256. Check before upgrading by
+> looking at a SAML response from the IdP (`SignatureMethod` must not end in
+> `rsa-sha1`, `DigestMethod` must not end in `#sha1`).
 
 ### `sso.ldap`
 

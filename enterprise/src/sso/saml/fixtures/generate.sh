@@ -37,13 +37,14 @@ CERT=$(grep -v -- ----- "$tmp/idp.crt" | tr -d '\n')
 c14n() { xmllint --exc-c14n "$1" | tr -d '\n' > "$2"; }
 b64() { base64 -w0 "$1"; }
 
-# sign_element <xml-with-@SIG@> <id> <sig-method-uri> <digest-method-uri> <openssl-digest>
-# Prints the element with a finished ds:Signature in place of @SIG@.
+# sign_element <xml-with-@SIG@> <id> <sig-method-uri> <digest-method-uri> <openssl-sig-digest> [<openssl-ref-digest>]
+# Prints the element with a finished ds:Signature in place of @SIG@. The
+# reference digest uses the signature's hash unless the sixth argument names another.
 sign_element() {
-  local xml=$1 id=$2 sigm=$3 digm=$4 dgst=$5
+  local xml=$1 id=$2 sigm=$3 digm=$4 dgst=$5 refdgst=${6:-$5}
   printf '%s' "${xml//@SIG@/}" > "$tmp/unsigned.xml"
   c14n "$tmp/unsigned.xml" "$tmp/unsigned.c14n"
-  local digest; digest=$(openssl dgst "-$dgst" -binary "$tmp/unsigned.c14n" | base64 -w0)
+  local digest; digest=$(openssl dgst "-$refdgst" -binary "$tmp/unsigned.c14n" | base64 -w0)
   local signed_info="<ds:SignedInfo xmlns:ds=\"$NS_DS\"><ds:CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"></ds:CanonicalizationMethod><ds:SignatureMethod Algorithm=\"$sigm\"></ds:SignatureMethod><ds:Reference URI=\"#$id\"><ds:Transforms><ds:Transform Algorithm=\"$NS_DS""enveloped-signature\"></ds:Transform><ds:Transform Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"></ds:Transform></ds:Transforms><ds:DigestMethod Algorithm=\"$digm\"></ds:DigestMethod><ds:DigestValue>$digest</ds:DigestValue></ds:Reference></ds:SignedInfo>"
   printf '%s' "$signed_info" > "$tmp/si.xml"
   c14n "$tmp/si.xml" "$tmp/si.c14n"
@@ -65,12 +66,22 @@ response() { # $1 = assertion xml, @RSIG@ placeholder for the response signature
 }
 
 SHA256=(http://www.w3.org/2001/04/xmldsig-more#rsa-sha256 http://www.w3.org/2001/04/xmlenc#sha256 sha256)
+SHA512=(http://www.w3.org/2001/04/xmldsig-more#rsa-sha512 http://www.w3.org/2001/04/xmlenc#sha512 sha512)
 SHA1=(http://www.w3.org/2000/09/xmldsig#rsa-sha1 http://www.w3.org/2000/09/xmldsig#sha1 sha1)
+# RSA-SHA256 signature over a reference with a SHA-1 digest.
+SHA256_SHA1_DIGEST=(http://www.w3.org/2001/04/xmldsig-more#rsa-sha256 http://www.w3.org/2000/09/xmldsig#sha1 sha256 sha1)
 
 # Build `$1.xml` with signing mode `$2` (assertion|response|both|none).
 build() {
   local name=$1 mode=$2; shift 2
-  local alg=("${SHA256[@]}"); [ "${ALG:-}" = sha1 ] && alg=("${SHA1[@]}")
+  local alg
+  case "${ALG:-sha256}" in
+    sha256) alg=("${SHA256[@]}") ;;
+    sha512) alg=("${SHA512[@]}") ;;
+    sha1) alg=("${SHA1[@]}") ;;
+    sha1-digest) alg=("${SHA256_SHA1_DIGEST[@]}") ;;
+    *) echo "unknown ALG=$ALG" >&2; exit 1 ;;
+  esac
   local a; a=$(assertion)
   # Assertion fragment is built with its Signature placeholder; sign when asked.
   if [ "$mode" = assertion ] || [ "$mode" = both ]; then
@@ -100,6 +111,11 @@ ISSUER=https://evil-idp.example.com/metadata build issuer_wrong assertion
 DESTINATION=https://evil.example.com/acs build destination_wrong response
 IRT=_other-request build irt_other assertion
 IRT= build idp_initiated assertion
+ALG=sha512 build sha512_assertion assertion
+
+# --- SHA-1: always refused -------------------------------------------------
 ALG=sha1 build sha1_assertion assertion
+ALG=sha1 build sha1_response response
+ALG=sha1-digest build sha1_digest_assertion assertion
 
 echo "fixtures written: $(ls *.xml | tr '\n' ' ')"

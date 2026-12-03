@@ -3,8 +3,11 @@
 //! Implements exactly the profile SAML 2.0 uses: an enveloped `ds:Signature`
 //! whose single `ds:Reference` points at the signed element by `ID`, with the
 //! `enveloped-signature` and `exc-c14n` transforms, exclusive canonicalization
-//! of `SignedInfo`, and an RSA PKCS#1 v1.5 signature. Everything else is
-//! refused rather than guessed at.
+//! of `SignedInfo`, and an RSA PKCS#1 v1.5 signature with SHA-256, SHA-384 or
+//! SHA-512. Everything else is refused rather than guessed at, SHA-1 included:
+//! RSA-SHA1 signatures and SHA-1 digests are always refused (SHA-1 collisions
+//! are practical), with an error telling the operator the IdP must sign with
+//! SHA-256.
 //!
 //! The signed element is never found by looking up the `URI` in the document.
 //! It is the parent of the `Signature` element, and the `URI` must name that
@@ -37,7 +40,6 @@ const DIG_SHA512: &str = "http://www.w3.org/2001/04/xmlenc#sha512";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Hash {
-    Sha1,
     Sha256,
     Sha384,
     Sha512,
@@ -46,7 +48,6 @@ enum Hash {
 impl Hash {
     fn digest(self, data: &[u8]) -> Vec<u8> {
         match self {
-            Hash::Sha1 => sha1::Sha1::digest(data).to_vec(),
             Hash::Sha256 => Sha256::digest(data).to_vec(),
             Hash::Sha384 => Sha384::digest(data).to_vec(),
             Hash::Sha512 => Sha512::digest(data).to_vec(),
@@ -68,14 +69,6 @@ impl std::error::Error for SigError {}
 
 fn err<T>(msg: impl Into<String>) -> Result<T, SigError> {
     Err(SigError(msg.into()))
-}
-
-/// Algorithm policy for verification.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct VerifyOptions {
-    /// Accept RSA-SHA1 signatures and SHA-1 digests. Off unless the operator
-    /// opts in for an IdP that cannot do better.
-    pub allow_sha1: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -371,24 +364,26 @@ fn inclusive_prefixes(method: Node) -> Result<Vec<String>, SigError> {
     Ok(prefixes)
 }
 
-fn digest_hash(alg: &str, opts: VerifyOptions) -> Result<Hash, SigError> {
+/// The refusal for SHA-1, worded for the operator who reads it in the log.
+const SHA1_REFUSED: &str = "SHA-1 is not accepted: the IdP must sign with SHA-256 or stronger \
+     (signature rsa-sha256, rsa-sha384 or rsa-sha512; digest sha256, sha384 or sha512)";
+
+fn digest_hash(alg: &str) -> Result<Hash, SigError> {
     match alg {
         DIG_SHA256 => Ok(Hash::Sha256),
         DIG_SHA384 => Ok(Hash::Sha384),
         DIG_SHA512 => Ok(Hash::Sha512),
-        DIG_SHA1 if opts.allow_sha1 => Ok(Hash::Sha1),
-        DIG_SHA1 => err("SHA-1 digests are not allowed"),
+        DIG_SHA1 => err(format!("SHA-1 digest refused. {SHA1_REFUSED}")),
         other => err(format!("unsupported digest algorithm {other}")),
     }
 }
 
-fn signature_hash(alg: &str, opts: VerifyOptions) -> Result<Hash, SigError> {
+fn signature_hash(alg: &str) -> Result<Hash, SigError> {
     match alg {
         SIG_RSA_SHA256 => Ok(Hash::Sha256),
         SIG_RSA_SHA384 => Ok(Hash::Sha384),
         SIG_RSA_SHA512 => Ok(Hash::Sha512),
-        SIG_RSA_SHA1 if opts.allow_sha1 => Ok(Hash::Sha1),
-        SIG_RSA_SHA1 => err("RSA-SHA1 signatures are not allowed"),
+        SIG_RSA_SHA1 => err(format!("RSA-SHA1 signature refused. {SHA1_REFUSED}")),
         other => err(format!("unsupported signature algorithm {other}")),
     }
 }
@@ -401,7 +396,6 @@ fn verify_rsa(
 ) -> Result<(), SigError> {
     let sig = Signature::try_from(signature).map_err(|_| SigError("malformed signature".into()))?;
     let res = match hash {
-        Hash::Sha1 => VerifyingKey::<sha1::Sha1>::new(key.clone()).verify_prehash(prehash, &sig),
         Hash::Sha256 => VerifyingKey::<Sha256>::new(key.clone()).verify_prehash(prehash, &sig),
         Hash::Sha384 => VerifyingKey::<Sha384>::new(key.clone()).verify_prehash(prehash, &sig),
         Hash::Sha512 => VerifyingKey::<Sha512>::new(key.clone()).verify_prehash(prehash, &sig),
@@ -420,7 +414,6 @@ pub fn verify_enveloped_signature<'a, 'i>(
     src: &str,
     sig: Node<'a, 'i>,
     keys: &[RsaPublicKey],
-    opts: VerifyOptions,
 ) -> Result<Node<'a, 'i>, SigError> {
     if !is_element(sig, NS_DS, "Signature") {
         return err("not a ds:Signature element");
@@ -444,10 +437,11 @@ pub fn verify_enveloped_signature<'a, 'i>(
         return err("only exclusive canonicalization without comments is supported");
     }
     let signed_info_prefixes = inclusive_prefixes(c14n_method)?;
-    let sig_hash = signature_hash(
-        algorithm(single_child(signed_info, NS_DS, "SignatureMethod")?)?,
-        opts,
-    )?;
+    let sig_hash = signature_hash(algorithm(single_child(
+        signed_info,
+        NS_DS,
+        "SignatureMethod",
+    )?)?)?;
 
     // Exactly one Reference, and it must point at the element carrying the signature.
     let reference = single_child(signed_info, NS_DS, "Reference")?;
@@ -476,10 +470,7 @@ pub fn verify_enveloped_signature<'a, 'i>(
     if !c14n_seen {
         return err("Reference lacks the exclusive canonicalization transform");
     }
-    let dig_hash = digest_hash(
-        algorithm(single_child(reference, NS_DS, "DigestMethod")?)?,
-        opts,
-    )?;
+    let dig_hash = digest_hash(algorithm(single_child(reference, NS_DS, "DigestMethod")?)?)?;
     let digest_value = base64_decode(&compact_text(single_child(
         reference,
         NS_DS,

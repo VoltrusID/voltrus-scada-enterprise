@@ -72,7 +72,6 @@ tower = { version = "=0.5.3", features = ["util"] }
 # SSO: SAML XML signatures (pure Rust, no xmlsec/libxml2) and LDAP over rustls.
 roxmltree = "=0.20.0"
 rsa = { version = "=0.9.10", features = ["sha2"] }
-sha1 = { version = "=0.10.7", features = ["oid"] }
 x509-cert = { version = "=0.2.5", default-features = false, features = ["std"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 ldap3 = { version = "=0.12.1", default-features = false, features = ["tls-rustls-ring"] }

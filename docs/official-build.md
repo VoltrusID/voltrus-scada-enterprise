@@ -64,6 +64,35 @@ plan without running any remote command; `--skip-upload` (`--build-only` in
 4. `deploy/deploy.sh [latest|VERSION]` installs a release on the VPS from the same
    download worker.
 
+### Release integrity: provenance, checksums and SBOMs
+
+A tagged release on GitHub carries, besides the archives and the installer:
+
+| File | What it is |
+|---|---|
+| `voltrus-<tag>-sbom.cdx.json` | CycloneDX 1.5 SBOM of the `voltrus` server (Enterprise crate, Core as a component), every target platform |
+| `voltrus-<tag>-modbus-sim-sbom.cdx.json` | SBOM of Core's `voltrus` package, which `modbus-sim` is built from |
+| `voltrus-<tag>-native-console-sbom.cdx.json` | SBOM of the native operator console in the Windows installer |
+| `voltrus-<tag>-web-client-sbom.cdx.json` | Production npm packages of the web client (with the enterprise module) |
+| `SHA256SUMS` | SHA-256 of every archive, the installer and the SBOMs |
+
+The `release` job attests each of these files and `SHA256SUMS` with
+`actions/attest-build-provenance` (Sigstore, keyless; stored on the repository,
+not as a release file). Check a download, including one from
+`dl-voltrus-scada.voltrus.id`, which serves the same files:
+
+```sh
+gh attestation verify voltrus-v0.54.0-linux-x86_64.tar.gz \
+  --repo VoltrusID/voltrus-scada-enterprise
+sha256sum -c SHA256SUMS --ignore-missing
+```
+
+Only files built by `.github/workflows/release.yml` have provenance: archives built
+and uploaded locally with `./release.sh` (without `--upload-only`) have none, so
+publish official releases from the GitHub release. Dry runs build the SBOMs and
+attest nothing. Feed the SBOMs to Dependency-Track, `grype sbom:<file>` or
+`osv-scanner --sbom <file>` to match them against new advisories after the release.
+
 ## Where changes go
 
 * Core feature or fix: do it in `core/` on a branch of the public repo (a normal
