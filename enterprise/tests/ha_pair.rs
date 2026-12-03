@@ -1014,13 +1014,14 @@ async fn a_partition_never_produces_two_primaries_with_an_arbiter() {
     // The arbiter runs in this process.
     let wport = free_port();
     let state = root.path().join("witness.json");
-    let start_arbiter = |state: PathBuf| async move {
+    // Binds, then returns the running arbiter's handle (to abort it), not its result.
+    async fn start_arbiter(wport: u16, state: PathBuf) -> JoinHandle<anyhow::Result<()>> {
         let l = TcpListener::bind(("127.0.0.1", wport)).await.unwrap();
         tokio::spawn(voltrus_enterprise::ha::witness::run_arbiter_on(
             l, SECRET, state,
         ))
-    };
-    let arbiter = start_arbiter(state.clone()).await;
+    }
+    let arbiter = start_arbiter(wport, state.clone()).await;
 
     let mut a = Node::new(root.path(), "node-a", "primary", String::new());
     let mut b = Node::new(root.path(), "node-b", "standby", String::new());
@@ -1086,7 +1087,7 @@ async fn a_partition_never_produces_two_primaries_with_an_arbiter() {
     let sb = api.status(&b).await.unwrap();
     assert_eq!(role_of(&sb), "standby", "no arbiter, no takeover: {sb}");
     assert_passive(&api, &a).await;
-    let arbiter = start_arbiter(state.clone()).await;
+    let arbiter = start_arbiter(wport, state.clone()).await;
     let back = wait_role(&api, &a, "primary", Duration::from_secs(40)).await;
     assert_eq!(back["epoch"], pa["epoch"], "the same term resumes");
     wait_streaming(&api, &b).await;
@@ -1404,9 +1405,22 @@ async fn one_licence_covers_the_pair() {
         "the activation file does not import on another machine"
     );
     assert!(out.contains("different machine"), "{out}");
-    // Copy A's whole database (with its stored activation) instead.
+    // Copy A's whole database (with its stored activation) instead. A was killed
+    // with -9, so part of its data is still in its -wal file: take a consistent
+    // copy through SQLite. C's own database goes first, with its -wal and -shm:
+    // SQLite would replay C's leftover WAL frames onto A's pages ("database disk
+    // image is malformed").
     a.kill();
-    std::fs::copy(a.db(), c.db()).unwrap();
+    for suffix in ["", "-wal", "-shm"] {
+        let f = PathBuf::from(format!("{}{suffix}", c.db().display()));
+        if f.exists() {
+            std::fs::remove_file(f).unwrap();
+        }
+    }
+    Connection::open(a.db())
+        .unwrap()
+        .execute("VACUUM INTO ?1", [c.db().to_str().unwrap()])
+        .unwrap();
     c.start();
     wait_up(&c).await;
     let lc = license_of(&c).await.unwrap();
