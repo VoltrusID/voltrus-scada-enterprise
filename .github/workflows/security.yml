@@ -1,0 +1,32 @@
+# Known vulnerabilities in the Enterprise crate's own dependencies
+# (enterprise/Cargo.lock, rules in enterprise/deny.toml): RustSec
+# advisories, on every change to master and every day, because a new
+# advisory can land on code that has not changed. Core's dependencies are
+# checked by Core's own Security workflow.
+name: Security
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  schedule:
+    - cron: "23 1 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rust-advisories:
+    name: Rust advisories (cargo-deny)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          submodules: true
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: enterprise/Cargo.toml
+          command: check advisories
