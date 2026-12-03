@@ -14,6 +14,15 @@ name: Release
 # enterprise/Cargo.toml, the Windows installer is installed and uninstalled on the
 # runner, the files are kept as workflow artifacts and nothing is published. No signing
 # secrets are used: the Windows installer is not code-signed.
+#
+# Supply chain (docs/official-build.md, "Release integrity"): every release carries
+# CycloneDX 1.5 SBOMs (the `sbom` job: the Enterprise server, modbus-sim and the native
+# console from Core, and the web client), a SHA256SUMS over every file, and GitHub
+# build provenance for each published file (Sigstore, keyless: no signing secrets).
+# Check a download with
+#   gh attestation verify <file> --repo VoltrusID/voltrus-scada-enterprise
+# release.sh --upload-only copies the same archives to R2, so the attestations also
+# match what customers download from dl-voltrus-scada.voltrus.id.
 
 on:
   push:
@@ -245,14 +254,76 @@ jobs:
             dist/*-setup.exe.sha256
           if-no-files-found: error
 
+  # Software bills of materials (CycloneDX 1.5 JSON): what each published program is
+  # built from, with versions, licences and package URLs. Dependencies for every
+  # target platform are listed (--target all), so one file covers all the archives.
+  sbom:
+    name: SBOMs
+    needs: version
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ needs.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-cyclonedx
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: core/client/package-lock.json
+      - name: Generate
+        run: |
+          mkdir -p dist
+          # One sbom.json per workspace member. enterprise/ is its own workspace: the
+          # `voltrus` server in the archives and the installer (Core is a component).
+          (cd enterprise && cargo cyclonedx --format json --spec-version 1.5 --target all \
+            --override-filename sbom)
+          cp enterprise/sbom.json "dist/voltrus-${RELEASE_TAG}-sbom.cdx.json"
+          # Core's workspace: modbus-sim (built from the core package) and the native
+          # operator console in the Windows installer.
+          (cd core && cargo cyclonedx --format json --spec-version 1.5 --target all \
+            --override-filename sbom)
+          cp core/sbom.json "dist/voltrus-${RELEASE_TAG}-modbus-sim-sbom.cdx.json"
+          cp core/native/sbom.json "dist/voltrus-${RELEASE_TAG}-native-console-sbom.cdx.json"
+          # The web client embedded in the server. The enterprise module has no npm
+          # dependencies of its own: it is bundled from core/client's.
+          cd core/client
+          npm ci --ignore-scripts
+          # npm sbom needs a version on the root package; core/client/package.json has none.
+          npm pkg set "version=${RELEASE_TAG#v}"
+          npm sbom --sbom-format cyclonedx --omit dev \
+            > "../../dist/voltrus-${RELEASE_TAG}-web-client-sbom.cdx.json"
+      - name: Check
+        run: |
+          for f in dist/*.cdx.json; do
+            n=$(jq '.components | length' "$f")
+            echo "$f: $n components"
+            [ "$n" -gt 0 ] || { echo "::error::$f lists no components"; exit 1; }
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom-cyclonedx
+          path: dist/*.cdx.json
+          if-no-files-found: error
+
   release:
     name: Publish release
-    needs: [build, windows-installer]
+    needs: [build, windows-installer, sbom]
     # A tag push only: a run started by hand or by a pull request is a dry run.
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # Build provenance: a Sigstore certificate for this workflow run (id-token) and
+      # the attestation stored on the repository.
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -260,8 +331,21 @@ jobs:
           pattern: "*-*"
           merge-multiple: true
 
+      # Archives, the installer and the SBOMs (the per-file .sha256 are left out).
       - name: Checksums
-        run: cd artifacts && sha256sum $(ls voltrus-* | grep -v '\.sha256$') > SHA256SUMS
+        run: |
+          cd artifacts
+          sha256sum -- *.tar.gz *.zip *.exe *.cdx.json > SHA256SUMS
+          cat SHA256SUMS
+
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            artifacts/*.tar.gz
+            artifacts/*.zip
+            artifacts/*.exe
+            artifacts/*.cdx.json
+            artifacts/SHA256SUMS
 
       - name: Create release
         env:
@@ -274,6 +358,8 @@ jobs:
           Official build: open Core plus the Enterprise add-on.
 
           Windows: \`voltrus-${GITHUB_REF_NAME}-windows-x86_64-setup.exe\` installs this PC as a local station (the server as the VoltrusSCADA service plus the operator console). The installer is not code-signed, so Windows SmartScreen warns before it runs: choose "More info", then "Run anyway". Check it against \`SHA256SUMS\` first.
+
+          Every file has signed build provenance: check a download with \`gh attestation verify <file> --repo ${GITHUB_REPOSITORY}\`. SBOMs (CycloneDX 1.5) are the \`*-sbom.cdx.json\` files.
 
           Changes in behaviour that can need action when upgrading are in the open core's upgrade notes:
           https://github.com/VoltrusID/voltrus-scada/blob/${GITHUB_REF_NAME}/docs/upgrade-notes.md

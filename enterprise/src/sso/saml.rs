@@ -21,8 +21,7 @@ use time::format_description::well_known::Rfc3339;
 
 use super::config::{RoleMapping, secret};
 use super::xmldsig::{
-    self, NS_DS, SigError, VerifyOptions, children, ensure_unique_ids, is_element,
-    verify_enveloped_signature,
+    self, NS_DS, SigError, children, ensure_unique_ids, is_element, verify_enveloped_signature,
 };
 
 const NS_SAMLP: &str = "urn:oasis:names:tc:SAML:2.0:protocol";
@@ -87,8 +86,10 @@ pub struct SamlConfig {
     #[serde(default = "default_refresh_hours")]
     pub metadata_refresh_hours: u64,
 
-    /// Accept RSA-SHA1 signatures and SHA-1 digests (old IdPs only).
-    #[serde(default)]
+    /// Removed: SHA-1 signed responses are always refused. Still read so a
+    /// configuration that sets it gets a warning at startup instead of a
+    /// silent change; never written back.
+    #[serde(default, skip_serializing)]
     pub allow_sha1: bool,
     /// Accept responses that answer no request of ours (IdP-initiated login).
     #[serde(default)]
@@ -208,7 +209,6 @@ pub struct ValidationContext<'a> {
     pub idp_keys: &'a [RsaPublicKey],
     pub now: i64,
     pub skew: i64,
-    pub opts: VerifyOptions,
 }
 
 // ---------------------------------------------------------------------------
@@ -300,11 +300,11 @@ pub fn validate_response(
     let mut response_signed = false;
     let mut assertion_signed = false;
     if let Some(sig) = response_sigs.first() {
-        let verified = verify_enveloped_signature(xml, *sig, ctx.idp_keys, ctx.opts)?;
+        let verified = verify_enveloped_signature(xml, *sig, ctx.idp_keys)?;
         response_signed = verified.id() == root.id();
     }
     if let Some(sig) = assertion_sigs.first() {
-        let verified = verify_enveloped_signature(xml, *sig, ctx.idp_keys, ctx.opts)?;
+        let verified = verify_enveloped_signature(xml, *sig, ctx.idp_keys)?;
         assertion_signed = verified.id() == assertion.id();
     }
     if !response_signed && !assertion_signed {
@@ -710,6 +710,13 @@ impl SamlProvider {
     /// Resolve the configuration (URLs defaulted from `public_url`, secrets,
     /// IdP metadata) into a provider. Fails with a message the operator can act on.
     pub async fn new(mut cfg: SamlConfig, public_url: &str) -> Result<Arc<Self>, SamlError> {
+        if cfg.allow_sha1 {
+            tracing::warn!(
+                "sso.saml.allow_sha1 is no longer supported and is ignored: SAML responses \
+                 signed with SHA-1 are refused. Configure the IdP to sign with RSA-SHA256 \
+                 (or SHA-384/SHA-512) and remove allow_sha1 from the configuration."
+            );
+        }
         cfg.role_mapping
             .validate()
             .map_err(|e| SamlError(format!("saml.role_mapping: {e}")))?;
@@ -1073,9 +1080,6 @@ impl SamlProvider {
                 idp_keys: &idp.keys,
                 now,
                 skew: self.cfg.clock_skew_secs,
-                opts: VerifyOptions {
-                    allow_sha1: self.cfg.allow_sha1,
-                },
             },
         )
     }

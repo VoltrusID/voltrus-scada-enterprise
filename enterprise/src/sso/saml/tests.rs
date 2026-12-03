@@ -25,12 +25,7 @@ fn keys(pem: &str) -> Vec<RsaPublicKey> {
     vec![xmldsig::rsa_key_from_certificate(pem).unwrap()]
 }
 
-fn validate_at(
-    xml: &str,
-    pem: &str,
-    at: i64,
-    opts: VerifyOptions,
-) -> Result<ValidatedAssertion, SamlError> {
+fn validate_at(xml: &str, pem: &str, at: i64) -> Result<ValidatedAssertion, SamlError> {
     validate_response(
         xml,
         &ValidationContext {
@@ -40,13 +35,12 @@ fn validate_at(
             idp_keys: &keys(pem),
             now: at,
             skew: 60,
-            opts,
         },
     )
 }
 
 fn validate(xml: &str) -> Result<ValidatedAssertion, SamlError> {
-    validate_at(xml, IDP_PEM, now(), VerifyOptions::default())
+    validate_at(xml, IDP_PEM, now())
 }
 
 fn refused(xml: &str, expect: &str) {
@@ -83,11 +77,64 @@ fn response_and_assertion_both_signed_verifies() {
 }
 
 #[test]
-fn sha1_is_refused_unless_the_operator_allows_it() {
-    let xml = include_str!("fixtures/sha1_assertion.xml");
-    refused(xml, "not allowed");
-    let allowed = validate_at(xml, IDP_PEM, now(), VerifyOptions { allow_sha1: true });
-    assert_eq!(allowed.unwrap().name_id, "alice@example.com");
+fn rsa_sha512_verifies() {
+    assert_eq!(
+        validate(include_str!("fixtures/sha512_assertion.xml"))
+            .unwrap()
+            .name_id,
+        "alice@example.com"
+    );
+}
+
+// --- SHA-1 is always refused ----------------------------------------------------
+//
+// The SHA-1 fixtures are signed correctly by openssl with the IdP key, so the
+// only reason left to refuse them is the algorithm.
+
+#[test]
+fn rsa_sha1_signed_assertion_is_refused() {
+    refused(
+        include_str!("fixtures/sha1_assertion.xml"),
+        "RSA-SHA1 signature refused",
+    );
+    refused(
+        include_str!("fixtures/sha1_assertion.xml"),
+        "the IdP must sign with SHA-256",
+    );
+}
+
+#[test]
+fn rsa_sha1_signed_response_is_refused() {
+    refused(
+        include_str!("fixtures/sha1_response.xml"),
+        "the IdP must sign with SHA-256",
+    );
+}
+
+#[test]
+fn sha1_digest_under_an_rsa_sha256_signature_is_refused() {
+    refused(
+        include_str!("fixtures/sha1_digest_assertion.xml"),
+        "SHA-1 digest refused",
+    );
+}
+
+#[test]
+fn an_allow_sha1_setting_left_in_the_configuration_changes_nothing() {
+    // Old configurations may still say `allow_sha1: true`: it is read (for the
+    // startup warning) but cannot bring SHA-1 back, and it is not written out.
+    let cfg: SamlConfig = serde_json::from_str(r#"{"enabled": true, "allow_sha1": true}"#).unwrap();
+    assert!(cfg.allow_sha1);
+    assert!(
+        serde_json::to_value(&cfg)
+            .unwrap()
+            .get("allow_sha1")
+            .is_none()
+    );
+    refused(
+        include_str!("fixtures/sha1_assertion.xml"),
+        "RSA-SHA1 signature refused",
+    );
 }
 
 // --- tampering and forgery ------------------------------------------------------
@@ -142,7 +189,7 @@ fn stripping_the_signature_is_refused() {
 #[test]
 fn signature_from_an_unpinned_key_is_refused_even_with_its_certificate_in_keyinfo() {
     // The document's own KeyInfo names the IdP key; we trust only what is pinned.
-    let r = validate_at(SIGNED_ASSERTION, OTHER_PEM, now(), VerifyOptions::default());
+    let r = validate_at(SIGNED_ASSERTION, OTHER_PEM, now());
     assert!(r.unwrap_err().0.contains("signature value"));
 }
 
@@ -279,33 +326,23 @@ fn wrong_destination_is_refused() {
 #[test]
 fn expired_assertion_is_refused() {
     let later = parse_time("2030-01-01T00:10:00Z").unwrap();
-    let r = validate_at(SIGNED_ASSERTION, IDP_PEM, later, VerifyOptions::default());
+    let r = validate_at(SIGNED_ASSERTION, IDP_PEM, later);
     assert!(r.unwrap_err().0.contains("expired"));
 }
 
 #[test]
 fn assertion_from_the_future_is_refused() {
     let earlier = parse_time("2029-12-31T23:00:00Z").unwrap();
-    let r = validate_at(SIGNED_ASSERTION, IDP_PEM, earlier, VerifyOptions::default());
+    let r = validate_at(SIGNED_ASSERTION, IDP_PEM, earlier);
     assert!(r.unwrap_err().0.contains("not valid yet"));
 }
 
 #[test]
 fn clock_skew_is_tolerated_only_within_the_configured_window() {
     let noa = parse_time("2030-01-01T00:05:00Z").unwrap();
-    let ok = validate_at(
-        SIGNED_ASSERTION,
-        IDP_PEM,
-        noa + 30,
-        VerifyOptions::default(),
-    );
+    let ok = validate_at(SIGNED_ASSERTION, IDP_PEM, noa + 30);
     assert!(ok.is_ok());
-    let late = validate_at(
-        SIGNED_ASSERTION,
-        IDP_PEM,
-        noa + 61,
-        VerifyOptions::default(),
-    );
+    let late = validate_at(SIGNED_ASSERTION, IDP_PEM, noa + 61);
     assert!(late.is_err());
 }
 
