@@ -140,8 +140,8 @@ example emission factor. It writes 8 days of one-minute counter samples (device
 `demo-energy-meters`) and the orders of those days (two shifts, Sundays off,
 changeovers of 20-45 minutes, some short stops), then extends both every
 minute while it is on, so an order is always running in working hours. Each
-week it has a 25-minute meter outage on line 3 and one case-packing batch
-rejected whole (no good units). Everything is a function of the time, so
+week it has a 25-minute meter outage on line 3, during Wednesday's first
+bottling order, and one case-packing batch rejected whole (no good units). Everything is a function of the time, so
 loading it again writes nothing new. Stop it with **Stop the demo ticker**;
 delete its lines, meters and tariff to remove it.
 
