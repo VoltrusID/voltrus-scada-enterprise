@@ -196,13 +196,16 @@ fn power(orders: &[DemoOrder], t: i64) -> [f64; 3] {
     [l3 * n(1), l4 * n(2), air * n(3)]
 }
 
-/// The meter-sample gap of the demo: the bottling meter is silent for 25
-/// minutes on the third day of every week (a "network outage").
-fn in_gap(t: i64) -> bool {
-    let local = t + WIB;
-    let day = local.div_euclid(86_400);
-    let m = local.rem_euclid(86_400) / 60;
-    (day + 3).rem_euclid(7) == 2 && (14 * 60 + 10..14 * 60 + 35).contains(&m)
+/// The meter-sample gaps of the demo: the bottling meter is silent for 25
+/// minutes once a week (a "network outage"), 30 minutes into the first
+/// bottling order of Wednesday, so an order shows the gap flag.
+fn gaps(orders: &[DemoOrder]) -> Vec<(i64, i64)> {
+    orders
+        .iter()
+        .filter(|o| o.line == 0 && o.ext_id.ends_with("-B1"))
+        .filter(|o| ((o.start + WIB).div_euclid(86_400) + 3).rem_euclid(7) == 2)
+        .map(|o| (o.start + 30 * 60, o.start + 55 * 60))
+        .collect()
 }
 
 pub const METRICS: [&str; 3] = ["Line3_kWh", "Line4_kWh", "Air_kWh"];
@@ -348,6 +351,8 @@ pub async fn extend(storage: &Storage, now: i64) -> Result<usize> {
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or([125_000.0, 31_000.0, 58_000.0]);
     let orders = orders_between(from, now);
+    let gap = gaps(&orders);
+    let in_gap = |t: i64| gap.iter().any(|&(a, b)| t > a && t < b);
     let mut rows = Vec::new();
     let mut t = from;
     while t < now {

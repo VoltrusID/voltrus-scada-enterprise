@@ -455,7 +455,13 @@ async fn the_demo_plant_loads_and_reports() {
         .unwrap();
     assert!(r.orders.len() > 20, "{}", r.orders.len());
     assert!(r.orders.iter().any(|o| o.running));
-    assert!(r.orders.iter().any(|o| o.flags.contains(&"meter_gap")));
+    let gap: Vec<_> = r
+        .orders
+        .iter()
+        .filter(|o| o.flags.contains(&"meter_gap"))
+        .collect();
+    assert_eq!(gap.len(), 1, "one order a week has the meter gap");
+    assert!(gap[0].ext_id.ends_with("-B1") && gap[0].gap_secs >= 24 * 60);
     assert!(r.orders.iter().any(|o| o.flags.contains(&"no_good_units")));
     assert!(r.orders.iter().any(|o| o.bands.contains_key("WBP")));
     assert!(
