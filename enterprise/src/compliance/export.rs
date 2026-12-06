@@ -154,7 +154,7 @@ fn audit_filter_text(q: &AuditFilter, minutes: i32) -> String {
     parts.join(", ")
 }
 
-async fn site_title(state: &AppState) -> String {
+pub(crate) async fn site_title(state: &AppState) -> String {
     if state.white_label() {
         let title = state
             .storage

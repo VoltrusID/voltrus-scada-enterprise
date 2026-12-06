@@ -8,6 +8,7 @@ import { BrandingPanel } from './panels/BrandingPanel'
 import { CameraManager } from './panels/CameraManager'
 import { CompliancePanel, ESignaturesTab } from './panels/CompliancePanel'
 import { EnergyPanel } from './panels/EnergyPanel'
+import { EnergyOrdersPanel } from './panels/EnergyOrdersPanel'
 import { HubManager } from './panels/HubManager'
 import { LicensePanel } from './panels/LicensePanel'
 import { LoginProviders } from './panels/LoginProviders'
@@ -55,6 +56,13 @@ const BRANDING_PATHS = (
   </>
 )
 const ENERGY_PATHS = <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z" />
+const ENERGY_ORDER_PATHS = (
+  <>
+    <rect x="3" y="4" width="18" height="16" rx="2" />
+    <path d="M7 9h4M7 13h3M7 17h2" />
+    <path d="M16 7l-2 5h3l-2 5" />
+  </>
+)
 const COMPLIANCE_PATHS = (
   <>
     <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /><polyline points="9 12 11 14 15 10" />
@@ -98,6 +106,16 @@ const enterprise: EnterpriseClientModule = {
         <FeatureGate flag="pdf_reporting" tier="Integrator" title="Voltrus Energy" icon={svg(ENERGY_PATHS, 28)}
           description="Shadow your PLN bill every day: WBP premium, excess kVArh charge and power factor alerts.">
           <EnergyPanel />
+        </FeatureGate>
+      ),
+    },
+    {
+      // Energy per work order: same licence as the PLN bill (Integrator and up).
+      id: 'energy-orders', label: 'Energy per Order', group: 'Insights', icon: svg(ENERGY_ORDER_PATHS),
+      render: () => (
+        <FeatureGate flag="pdf_reporting" tier="Integrator" title="Energy per work order" icon={svg(ENERGY_ORDER_PATHS, 28)}
+          description="kWh, peak kW, cost and kWh per good unit of every work order, with idle and changeover energy shown apart.">
+          <EnergyOrdersPanel />
         </FeatureGate>
       ),
     },

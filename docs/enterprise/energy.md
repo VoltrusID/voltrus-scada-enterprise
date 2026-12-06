@@ -6,7 +6,8 @@ excess-kVArh charge are visible in Rupiah before PLN's bill arrives. Alarms
 warn on a falling power factor and on peak-hour load. Licence: Integrator or
 Enterprise (there is no separate `energy` flag yet). Code:
 `enterprise/src/energy/`, web client `enterprise/client/src/panels/Energy*.tsx`.
-Spec: `product-specs/voltrus-energy.md` §3.1 and §3.2 (MVP).
+Spec: `product-specs/voltrus-energy.md` §3.1 and §3.2 (MVP). Energy per work order
+(allocation to orders, TOU cost, kWh per unit) is in [energy-per-order.md](energy-per-order.md).
 
 **The bill is an estimate until checked against a real PLN bill.** The
 excess-kVArh rule, the WBP hours and K vary by contract and region. The page
