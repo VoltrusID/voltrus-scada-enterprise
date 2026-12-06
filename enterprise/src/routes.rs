@@ -4,6 +4,7 @@ use voltrus::api::AppState;
 use voltrus::edition::ExtensionRoutes;
 
 use crate::energy::handlers as energy;
+use crate::energy::orders::handlers as wo;
 use crate::{audit, branding, compliance, ha, hub, licensing, reports, sso, video};
 
 pub(crate) fn routes(state: &AppState) -> ExtensionRoutes {
@@ -40,6 +41,11 @@ fn public() -> Router<AppState> {
             get(branding::handlers::get_font),
         )
         .route("/api/v1/ha/active", get(ha::ha_api::ha_active))
+        // Energy per work order: the Voltrus MES webhook, signed with its secret.
+        .route(
+            "/api/v1/energy/orders/ingest/voltrus-mes",
+            post(wo::mes_webhook),
+        )
 }
 
 fn protected() -> Router<AppState> {
@@ -66,12 +72,23 @@ fn protected() -> Router<AppState> {
             get(energy::list_reconciled),
         )
         .route("/api/v1/energy/meters/{id}/hours", get(energy::meter_hours))
+        // Energy per work order: reports and setup, for anyone signed in.
+        .route("/api/v1/energy/orders/setup", get(wo::get_setup))
+        .route("/api/v1/energy/orders/report", get(wo::get_report))
+        .route("/api/v1/energy/orders/report.csv", get(wo::get_report_csv))
+        .route("/api/v1/energy/orders/report.pdf", get(wo::get_report_pdf))
+        .route(
+            "/api/v1/energy/orders/items/{id}/events",
+            get(wo::order_events),
+        )
 }
 
 /// Running the plant: the operator role and up. Watching a camera is part of
 /// operating it; adding, changing or deleting cameras is configuration.
 fn operate() -> Router<AppState> {
     Router::new()
+        // Operators start, pause and end work orders on the HMI.
+        .route("/api/v1/energy/orders/lines/{id}/hmi", post(wo::hmi))
         .route(
             "/api/v1/cameras/available",
             get(video::handlers::list_camera_names),
@@ -180,6 +197,29 @@ fn operator() -> Router<AppState> {
             "/api/v1/energy/sites/{id}/recompute",
             post(energy::recompute),
         )
+        // Energy per work order: configuration, ingest API, CSV import, demo.
+        .route("/api/v1/energy/orders/tariffs", post(wo::save_tariff))
+        .route(
+            "/api/v1/energy/orders/tariffs/{id}",
+            put(wo::save_tariff).delete(wo::delete_tariff),
+        )
+        .route("/api/v1/energy/orders/meters", post(wo::save_meter))
+        .route(
+            "/api/v1/energy/orders/meters/{id}",
+            put(wo::save_meter).delete(wo::delete_meter),
+        )
+        .route("/api/v1/energy/orders/lines", post(wo::save_line))
+        .route(
+            "/api/v1/energy/orders/lines/{id}",
+            put(wo::save_line).delete(wo::delete_line),
+        )
+        .route("/api/v1/energy/orders/baselines", put(wo::put_baseline))
+        .route("/api/v1/energy/orders/mes", put(wo::put_mes))
+        .route("/api/v1/energy/orders/events", post(wo::post_events))
+        .route("/api/v1/energy/orders/records", put(wo::put_records))
+        .route("/api/v1/energy/orders/import", post(wo::import_csv))
+        .route("/api/v1/energy/orders/items/{id}", delete(wo::delete_order))
+        .route("/api/v1/energy/orders/demo", post(wo::post_demo))
 }
 
 fn admin() -> Router<AppState> {

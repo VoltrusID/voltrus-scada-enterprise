@@ -108,6 +108,7 @@ impl Runtime {
         // The energy job checks the node role and the licence on every run.
         if crate::energy::licensed(tier) && !self.energy_started.swap(true, Ordering::SeqCst) {
             crate::energy::job::spawn();
+            crate::energy::orders::spawn();
         }
 
         if tier.rtsp_video() && !self.video_started.swap(true, Ordering::SeqCst) {
