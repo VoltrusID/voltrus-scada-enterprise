@@ -49,3 +49,11 @@ CREATE TABLE IF NOT EXISTS activation_signings (
 -- activation names a site for a key that has none (or when a binding already carried a site the console lacks).
 -- support_until is converted to Unix seconds (floor) for the signed activation. A key without a scada_support
 -- row has no contract: the field is omitted from the signed payload.
+--
+-- Perpetual fallback (voltrus-console migration 0092_scada_yearly_fallback.sql, a view):
+--
+--   scada_fallback (license_code TEXT, fallback_until INTEGER ms)
+--
+-- Read by src/fallback.ts (`SELECT MAX(fallback_until) AS fallback_until FROM scada_fallback WHERE license_code = ?`)
+-- and signed as `fallback_until` (Unix seconds) for clients that list the "fallback" feature. A missing view
+-- (console not migrated) or no row means no fallback.

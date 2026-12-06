@@ -45,13 +45,19 @@ pub struct LicenseActivation {
     /// (lifetime or grandfathered keys).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub support_until: Option<i64>,
+    /// Perpetual fallback licence, Unix seconds: after the subscription lapses
+    /// the add-on stays unlocked on builds released on or before it. Present only
+    /// on keys with 12 consecutive paid months, signed only for builds that list
+    /// the `fallback` feature in their request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_until: Option<i64>,
     pub signature: String,
 }
 
 /// The exact bytes the issuer signs: this struct serialised by `serde_json`, fields
-/// in declaration order. The three per-site fields are omitted when absent, so an
-/// activation issued without them re-serialises to the bytes signed before they
-/// existed and keeps verifying. The activation worker builds the same JSON
+/// in declaration order. The three per-site fields and `fallback_until` are omitted
+/// when absent, so an activation issued without them re-serialises to the bytes
+/// signed before they existed and keeps verifying. The activation worker builds the same JSON
 /// (`generateActivation` in worker/license-activate/src/index.ts); keep both in
 /// step and in this order.
 #[derive(Serialize, Deserialize, Debug)]
@@ -71,6 +77,8 @@ struct ActivationPayload {
     site_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     support_until: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fallback_until: Option<i64>,
 }
 
 /// Check the magic header and the Ed25519 signature. Expiry is judged separately
@@ -113,6 +121,7 @@ pub mod test_support {
             site_id: None,
             site_name: None,
             support_until: None,
+            fallback_until: None,
         };
         let signature = signing_key().sign(&serde_json::to_vec(&payload).unwrap());
         let activation = LicenseActivation {
@@ -126,6 +135,7 @@ pub mod test_support {
             site_id: None,
             site_name: None,
             support_until: None,
+            fallback_until: None,
             signature: hex::encode(signature.to_bytes()),
         };
         let mut blob = ACTIVATION_MAGIC.to_vec();
@@ -161,6 +171,7 @@ fn verify_with_keys(data: &[u8], keys: &[[u8; 32]]) -> anyhow::Result<(LicenseAc
         site_id: activation.site_id.clone(),
         site_name: activation.site_name.clone(),
         support_until: activation.support_until,
+        fallback_until: activation.fallback_until,
     };
     let payload_json = serde_json::to_vec(&payload)?;
 
@@ -215,6 +226,7 @@ mod tests {
             site_id: site.map(|(id, _)| id.into()),
             site_name: site.map(|(_, name)| name.into()),
             support_until,
+            fallback_until: None,
         };
         let signature = signing.sign(&serde_json::to_vec(&payload).unwrap());
         let activation = LicenseActivation {
@@ -228,6 +240,7 @@ mod tests {
             site_id: payload.site_id,
             site_name: payload.site_name,
             support_until: payload.support_until,
+            fallback_until: payload.fallback_until,
             signature: hex::encode(signature.to_bytes()),
         };
         let mut blob = ACTIVATION_MAGIC.to_vec();
@@ -414,6 +427,7 @@ mod tests {
             site_id: None,
             site_name: None,
             support_until: None,
+            fallback_until: None,
         };
         assert_eq!(
             String::from_utf8(serde_json::to_vec(&payload).unwrap()).unwrap(),
@@ -434,6 +448,7 @@ mod tests {
             site_id: Some("site-1".into()),
             site_name: Some("Plant \"1\"".into()),
             support_until: Some(1_798_761_600),
+            fallback_until: None,
         };
         assert_eq!(
             String::from_utf8(serde_json::to_vec(&payload).unwrap()).unwrap(),
@@ -491,6 +506,30 @@ mod tests {
         );
         assert_eq!(activation.site_name.as_deref(), Some("Plant \"1\" \u{e9}"));
         assert_eq!(activation.support_until, Some(1_798_761_600));
+    }
+
+    /// Issued by the worker (test key 0x11.., clock 2026-12-06T00:00:00Z) for a yearly
+    /// key with a site, a support end and a perpetual fallback, to a client listing the
+    /// `fallback` feature. worker/license-activate/test/fallback.test.ts asserts the same
+    /// string.
+    const VECTOR_WORKER_FALLBACK: &str = "Vk9MQUNUAXsidmVyc2lvbiI6MiwibGljZW5zZV9rZXkiOiJWT0xUUlVTLVZFQ1RPUiIsImZpbmdlcnByaW50X2hhc2giOiJzaGEyNTY6dmVjdG9yIiwiaXNzdWVkX2F0IjoiMjAyNi0xMi0wNlQwMDowMDowMC4wMDBaIiwiZXhwaXJlc19hdCI6IjIwMjctMTItMDZUMDA6MDA6MDAuMDAwWiIsInRpZXIiOiJpbnRlZ3JhdG9yIiwiZGV2aWNlX2xpbWl0IjpudWxsLCJzaXRlX2lkIjoic2l0ZS0xIiwic2l0ZV9uYW1lIjoiUGxhbnQgMSIsInN1cHBvcnRfdW50aWwiOjE4Mjg1Njk2MDAsImZhbGxiYWNrX3VudGlsIjoxODI4NTY5NjAwLCJzaWduYXR1cmUiOiIzMTJmMDhlMTUxNzQxYmVhMjlmOGQyZGQ5M2FlMTZlMTNmZTg2ZWRjZjgzOTRlNjliY2NhMDdjMTJlNDdiYzNhOWFkOGI5YmUzYWZiY2UwNjNjZDk4OTk5Y2QyMzMxYTE2M2ZmZjlkYjgzNWU1NjA4ZDQyYzRhMWE4YmRmMDcwYiJ9";
+
+    #[test]
+    fn worker_issued_fallback_activation_verifies_with_its_cutoff() {
+        let (_, pk) = keypair(0x11);
+        let (activation, index) =
+            verify_with_keys(&fixture(VECTOR_WORKER_FALLBACK), &[pk]).unwrap();
+        assert_eq!(index, 0);
+        assert_eq!(activation.fallback_until, Some(1_828_569_600));
+        assert_eq!(activation.support_until, Some(1_828_569_600));
+        assert_eq!(activation.expires_at.as_deref(), Some("2027-12-06T00:00:00.000Z"));
+        // The cutoff is covered by the signature: moving it forward is a forgery.
+        let text = String::from_utf8(fixture(VECTOR_WORKER_FALLBACK)[ACTIVATION_MAGIC.len()..].to_vec()).unwrap();
+        let forged = text.replacen("\"fallback_until\":1828569600", "\"fallback_until\":4000000000", 1);
+        assert_ne!(forged, text);
+        let mut blob = ACTIVATION_MAGIC.to_vec();
+        blob.extend_from_slice(forged.as_bytes());
+        assert!(verify_with_keys(&blob, &[pk]).is_err());
     }
 
     #[test]

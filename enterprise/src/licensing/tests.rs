@@ -4,7 +4,7 @@ use voltrus::license::{LicenseStatus, LicenseTier, SupportState};
 
 use super::GRACE_DAYS;
 use super::activation::LicenseActivation;
-use super::verification::evaluate_activation;
+use super::verification::{build_released_at, evaluate_activation, evaluate_activation_for_build};
 
 fn activation(tier: &str, expires_at: Option<&str>) -> LicenseActivation {
     LicenseActivation {
@@ -18,6 +18,7 @@ fn activation(tier: &str, expires_at: Option<&str>) -> LicenseActivation {
         site_id: None,
         site_name: None,
         support_until: None,
+        fallback_until: None,
         signature: String::new(),
     }
 }
@@ -251,4 +252,116 @@ fn support_does_not_change_the_monthly_expiry_rules() {
     a.expires_at = Some("2026-11-01T00:00:00Z".to_string());
     let status = evaluate_activation(&a, at("2026-11-09T00:00:00Z"));
     assert!(matches!(status, LicenseStatus::Expired { .. }));
+}
+
+// ── Perpetual fallback licence (12 paid months) ──
+
+/// A yearly key whose paid year ran from 2026-12-06 to 2027-12-06 and that earned the
+/// fallback: `fallback_until` is the end of its paid coverage.
+fn past_paid_year(tier: &str) -> LicenseActivation {
+    LicenseActivation {
+        fallback_until: Some(unix("2027-12-06T00:00:00Z")),
+        ..activation(tier, Some("2027-12-06T00:00:00Z"))
+    }
+}
+
+fn unix(rfc3339: &str) -> i64 {
+    at(rfc3339).unix_timestamp()
+}
+
+#[test]
+fn key_past_its_paid_year_runs_a_pre_cutoff_build_with_add_ons_and_a_post_cutoff_build_as_core() {
+    let key = past_paid_year("enterprise");
+    // Two years after the subscription lapsed, well past the 7 day grace.
+    let now = at("2029-12-01T00:00:00Z");
+
+    // A build released before the paid coverage ended: add-ons stay on, for good.
+    let pre_cutoff = unix("2027-09-15T00:00:00Z");
+    let status = evaluate_activation_for_build(&key, now, pre_cutoff);
+    match &status {
+        LicenseStatus::Valid {
+            expires_at,
+            days_remaining,
+            grace,
+            ..
+        } => {
+            assert_eq!(expires_at.as_deref(), Some("2027-12-06T00:00:00Z"));
+            assert_eq!(*days_remaining, None, "a fallback never counts down");
+            assert!(!grace);
+        }
+        other => panic!("expected Valid on the fallback, got {other:?}"),
+    }
+    assert_eq!(status.tier(), LicenseTier::Enterprise);
+    assert_eq!(status.feature_flags()["sso"], true);
+    assert_eq!(status.feature_flags()["ha"], true);
+
+    // A build released on the cutoff day itself is still covered.
+    let on_cutoff = unix("2027-12-06T00:00:00Z");
+    assert_eq!(
+        evaluate_activation_for_build(&key, now, on_cutoff).tier(),
+        LicenseTier::Enterprise
+    );
+
+    // A build released after the paid coverage ended: Core, with the notice.
+    let post_cutoff = unix("2028-03-01T00:00:00Z");
+    let status = evaluate_activation_for_build(&key, now, post_cutoff);
+    match &status {
+        LicenseStatus::Expired { message, .. } => assert_eq!(
+            message,
+            "Your licence covers versions released up to 2027-12-06; renew to use this version's add-on features. The core keeps running."
+        ),
+        other => panic!("expected Expired on a post-cutoff build, got {other:?}"),
+    }
+    assert_eq!(status.tier(), LicenseTier::Community);
+    assert_eq!(status.feature_flags()["sso"], false);
+}
+
+#[test]
+fn while_the_subscription_runs_every_build_gets_the_add_on() {
+    let key = past_paid_year("integrator");
+    let during = at("2027-06-01T00:00:00Z");
+    let future_build = unix("2027-11-01T00:00:00Z");
+    let status = evaluate_activation_for_build(&key, during, future_build);
+    assert!(matches!(status, LicenseStatus::Valid { days_remaining: Some(_), .. }));
+    // Grace after the lapse works as before, even on a build newer than the cutoff.
+    let in_grace = at("2027-12-09T00:00:00Z");
+    let newer = unix("2027-12-08T00:00:00Z");
+    assert!(matches!(
+        evaluate_activation_for_build(&key, in_grace, newer),
+        LicenseStatus::Valid { grace: true, .. }
+    ));
+}
+
+#[test]
+fn before_twelve_paid_months_a_lapsed_subscription_ends_the_add_on() {
+    // No fallback_until: the worker only signs one after 12 paid months.
+    let key = activation("integrator", Some("2027-03-01T00:00:00Z"));
+    let status = evaluate_activation_for_build(&key, at("2027-04-01T00:00:00Z"), unix("2026-12-01T00:00:00Z"));
+    assert!(matches!(status, LicenseStatus::Expired { .. }));
+    assert_eq!(status.tier(), LicenseTier::Community);
+}
+
+#[test]
+fn lifetime_and_legacy_keys_ignore_the_build_date() {
+    let far_future_build = i64::MAX;
+    for tier in ["enterprise", "integrator", "professional"] {
+        let status = evaluate_activation_for_build(&activation(tier, None), at("2040-01-01T00:00:00Z"), far_future_build);
+        assert!(matches!(status, LicenseStatus::Valid { expires_at: None, .. }), "{tier}");
+        assert_ne!(status.tier(), LicenseTier::Community, "{tier}");
+    }
+}
+
+#[test]
+fn this_build_knows_its_release_date() {
+    let released = build_released_at();
+    // Baked in by build.rs; after the fallback launched and not absurdly far ahead.
+    assert!(released >= unix("2026-12-01T00:00:00Z"), "{released}");
+    assert!(released < unix("2100-01-01T00:00:00Z"), "{released}");
+    // evaluate_activation judges the running build.
+    let key = past_paid_year("enterprise");
+    let now = at("2030-01-01T00:00:00Z");
+    assert_eq!(
+        evaluate_activation(&key, now).tier(),
+        evaluate_activation_for_build(&key, now, released).tier()
+    );
 }

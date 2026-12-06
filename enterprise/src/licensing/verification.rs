@@ -11,6 +11,19 @@ use super::fingerprint::{self, Fingerprint};
 /// offline site does not lose features the moment the period ends.
 pub const GRACE_DAYS: i64 = 7;
 
+/// Release date of this build, Unix seconds (`build.rs`: the release commit's time).
+/// A lapsed key with a perpetual fallback keeps the add-on only on builds released
+/// on or before its `fallback_until`.
+pub fn build_released_at() -> i64 {
+    env!("VOLTRUS_RELEASED_AT").parse().unwrap_or(i64::MAX)
+}
+
+fn iso_date(unix: i64) -> String {
+    OffsetDateTime::from_unix_timestamp(unix)
+        .map(|t| t.date().to_string())
+        .unwrap_or_else(|_| unix.to_string())
+}
+
 /// Resolve the licence status from the stored activation. No activation is
 /// `Unactivated`; nothing here ever blocks the core.
 pub async fn resolve_license_status(storage: &Storage) -> LicenseStatus {
@@ -67,8 +80,25 @@ pub fn evaluate_row(
     evaluate_activation(&activation, now)
 }
 
-/// Apply expiry and grace to a signature-checked activation.
+/// Apply expiry, grace and the perpetual fallback to a signature-checked activation,
+/// for this build.
 pub fn evaluate_activation(activation: &LicenseActivation, now: OffsetDateTime) -> LicenseStatus {
+    evaluate_activation_for_build(activation, now, build_released_at())
+}
+
+/// [`evaluate_activation`] for a build released at `build_released_at` (Unix seconds).
+///
+/// A subscription key is valid to `expires_at` plus [`GRACE_DAYS`]. After that it
+/// runs as Community, unless it carries a perpetual fallback (`fallback_until`, 12
+/// paid months) and this build was released on or before it: then the add-on stays
+/// on, without an expiry countdown. A newer build runs as Community and says which
+/// versions the licence covers. Lifetime and legacy keys have no `expires_at` and
+/// are never judged here.
+pub fn evaluate_activation_for_build(
+    activation: &LicenseActivation,
+    now: OffsetDateTime,
+    build_released_at: i64,
+) -> LicenseStatus {
     let mut days_remaining = None;
     let mut grace = false;
 
@@ -83,6 +113,19 @@ pub fn evaluate_activation(activation: &LicenseActivation, now: OffsetDateTime) 
             }
         };
         if now > expiry + time::Duration::days(GRACE_DAYS) {
+            if let Some(until) = activation.fallback_until {
+                if build_released_at > until {
+                    return LicenseStatus::Expired {
+                        expires_at: expires_at.to_string(),
+                        message: format!(
+                            "Your licence covers versions released up to {}; renew to use this version's add-on features. The core keeps running.",
+                            iso_date(until)
+                        ),
+                    };
+                }
+                // Perpetual fallback: this build is covered for good, nothing counts down.
+                return valid(activation, None, false);
+            }
             return LicenseStatus::Expired {
                 expires_at: expires_at.to_string(),
                 message: "This licence has expired. Renew it to unlock Integrator or Enterprise features again; the core keeps running.".to_string(),
@@ -92,6 +135,10 @@ pub fn evaluate_activation(activation: &LicenseActivation, now: OffsetDateTime) 
         days_remaining = Some((expiry - now).whole_days().max(0));
     }
 
+    valid(activation, days_remaining, grace)
+}
+
+fn valid(activation: &LicenseActivation, days_remaining: Option<i64>, grace: bool) -> LicenseStatus {
     LicenseStatus::Valid {
         license_key: activation.license_key.clone(),
         expires_at: activation.expires_at.clone(),

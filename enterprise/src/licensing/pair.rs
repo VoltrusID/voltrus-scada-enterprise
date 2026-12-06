@@ -424,6 +424,7 @@ mod tests {
                 site_id: None,
                 site_name: None,
                 support_until: None,
+                fallback_until: None,
                 signature: String::new(),
             },
             confirmed_at,
