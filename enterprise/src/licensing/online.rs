@@ -196,6 +196,13 @@ fn renewal_due(status: &LicenseStatus) -> bool {
             days_remaining: Some(days),
             ..
         } => *days <= RENEW_WINDOW_DAYS,
+        // A lapsed subscription running on its perpetual fallback: a renewal bought
+        // later reaches the install without reactivating.
+        LicenseStatus::Valid {
+            expires_at: Some(_),
+            days_remaining: None,
+            ..
+        } => true,
         LicenseStatus::Expired { .. } | LicenseStatus::InvalidSignature { .. } => true,
         _ => false,
     }
@@ -313,6 +320,12 @@ mod tests {
     }
 
     #[test]
+    fn a_key_on_its_perpetual_fallback_asks_for_a_renewal() {
+        // Lapsed past the grace on a covered build: Valid with an expiry and no countdown.
+        assert!(renewal_due(&valid(Some("2027-12-06T00:00:00Z"), None)));
+    }
+
+    #[test]
     fn healthy_or_unrelated_states_do_not_call_the_server() {
         assert!(!renewal_due(&valid(None, None)));
         assert!(!renewal_due(&LicenseStatus::Community));
@@ -378,6 +391,7 @@ mod tests {
             site_id: Some("site-1".into()),
             site_name: Some("Plant 1".into()),
             support_until: Some(1_900_000_000),
+            fallback_until: None,
             signature: String::new(),
         }
     }

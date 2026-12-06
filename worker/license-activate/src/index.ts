@@ -3,13 +3,14 @@ import { sha512 } from "@noble/hashes/sha2";
 import { renderDay0, renderDay3, renderDay10, sendEmail, verifyUnsubToken } from "./email";
 import type { Env, PolarKeyInfo } from "./env";
 import { cleanSiteName, resolveSiteSupport, siteAware, type SiteSupport } from "./site-support";
+import { fallbackAware, readFallback } from "./fallback";
 
 interface LicenseRequest {
   license_key: string;
   fingerprint: { hash: string; components?: Record<string, string> };
   /** Name of the site a key without a site is issued for (sanitised on parse). */
   site_name?: string | null;
-  /** Capabilities of the client, e.g. "site_support" (it can verify the per-site signed fields). */
+  /** Capabilities of the client: "site_support" (it can verify the per-site signed fields), "fallback" (fallback_until). */
   features?: string[];
 }
 
@@ -207,7 +208,8 @@ function activationResponse(
   activation_file: string,
   tier: string,
   expiresAt: string | null | undefined,
-  siteSupport: SiteSupport
+  siteSupport: SiteSupport,
+  fallbackUntil: number | null
 ): Response {
   return jsonResponse(
     {
@@ -216,10 +218,16 @@ function activationResponse(
       tier,
       expires_at: expiresAt ? new Date(expiresAt).toISOString() : null,
       site: siteSupport.site,
-      support_until: siteSupport.support_until
+      support_until: siteSupport.support_until,
+      fallback_until: fallbackUntil
     },
     200
   );
+}
+
+/** The fallback to sign for this request: only for a client that can verify it. */
+async function signableFallback(env: Env, request_data: LicenseRequest, code: string): Promise<number | null> {
+  return fallbackAware(request_data.features) ? readFallback(env, code) : null;
 }
 
 // The request is the VOLREQ file the app builds for /activate (multipart field `file`), or the same
@@ -268,6 +276,13 @@ async function handleActivate(request: Request, env: Env, mode: ActivateMode): P
   // Re-activating the bound device (lost activation file, tier upgrade, renewal) must not spend a Polar usage.
   const polarValid = await validatePolarLicense(request_data.license_key, env, !existing);
   if (!polarValid.valid) {
+    // Polar revokes a subscription key when the subscription ends. A key that earned a perpetual fallback
+    // keeps being signed for the device it is bound to, with its coverage end as expiry; the SCADA host then
+    // keeps the add-on only on builds released on or before it. A refund removes the fallback (console).
+    if (polarValid.code === "revoked" && existing) {
+      const fallbackUntil = await signableFallback(env, request_data, request_data.license_key);
+      if (fallbackUntil !== null) return signFallbackOnly(request_data, env, existing, fallbackUntil);
+    }
     return refuse(polarValid.error, polarValid.code === "unavailable" ? 503 : 403, polarValid.code);
   }
   // An unresolved purchase (Polar lookup failed) keeps the bound tier instead of resetting it.
@@ -289,8 +304,25 @@ async function handleActivate(request: Request, env: Env, mode: ActivateMode): P
       "INSERT INTO license_bindings (license_key, fingerprint_hash, tier, device_limit, site_id, site_name, support_until) VALUES (?, ?, ?, ?, ?, ?, ?)"
     ).bind(request_data.license_key, request_data.fingerprint.hash, tier, device_limit, site_id, site_name, siteSupport.support_until).run();
   }
-  const activation = await generateActivation(request_data, env, expires_at, tier, device_limit, siteSupport);
-  return activationResponse(activation, tier, expires_at, siteSupport);
+  const fallbackUntil = await signableFallback(env, request_data, request_data.license_key);
+  const activation = await generateActivation(request_data, env, expires_at, tier, device_limit, siteSupport, fallbackUntil);
+  return activationResponse(activation, tier, expires_at, siteSupport, fallbackUntil);
+}
+
+// A lapsed subscription key with a perpetual fallback, on the device it is bound to: signed with the bound tier,
+// its paid coverage end as `expires_at` and the fallback cutoff. Never binds and never spends a Polar usage.
+async function signFallbackOnly(
+  request_data: LicenseRequest,
+  env: Env,
+  existing: { tier: string | null; device_limit: number | null; site_id?: string | null; site_name?: string | null; support_until?: number | null },
+  fallbackUntil: number
+): Promise<Response> {
+  const tier = existing.tier ?? DEFAULT_TIER;
+  const expiresAt = new Date(fallbackUntil * 1000).toISOString();
+  console.log(`Activation (fallback): license_key=${request_data.license_key}, tier=${tier}, fallback_until=${fallbackUntil}`);
+  const siteSupport = await resolveSiteSupport(env, request_data.license_key, existing, null);
+  const activation = await generateActivation(request_data, env, expiresAt, tier, existing.device_limit, siteSupport, fallbackUntil);
+  return activationResponse(activation, tier, expiresAt, siteSupport, fallbackUntil);
 }
 
 // Console-issued VLT-* licenses (console.voltrus.id card and saldo purchases) live in the
@@ -309,14 +341,20 @@ async function activateConsoleLicense(request_data: LicenseRequest, env: Env, mo
   if (lic.status !== "active") {
     return refuse("License is not active", 403, lic.status === "revoked" ? "revoked" : "inactive");
   }
-  if (lic.expires_at && lic.expires_at < Date.now()) {
+  // A lapsed licence that earned a perpetual fallback is still signed (its expiry stays in the past) for a
+  // client that honours the fallback; anything else is refused as before.
+  const fallbackUntil = await signableFallback(env, request_data, code);
+  if (lic.expires_at && lic.expires_at < Date.now() && fallbackUntil === null) {
     return refuse("License is expired", 403, "expired");
   }
   const device = request_data.fingerprint.hash;
   const seated = await env.CONSOLE_DB.prepare(
     "SELECT id FROM license_activations WHERE license_id = ? AND device_id = ?"
   ).bind(lic.id, device).first<{ id: string }>();
+  const lapsed = !!lic.expires_at && lic.expires_at < Date.now();
   if (!seated) {
+    // A fallback keeps a lapsed licence on the device it already runs on; it never seats a new one.
+    if (lapsed) return refuse("License is expired", 403, "expired");
     if (mode === "renew") {
       return refuse("License is not activated on this device. Activate it first.", 404, "not_activated");
     }
@@ -338,8 +376,8 @@ async function activateConsoleLicense(request_data: LicenseRequest, env: Env, mo
   const expiresAt = lic.expires_at ? new Date(lic.expires_at).toISOString() : null;
   // Sign the key exactly as the host sent it: the binary matches it against its own config.
   const siteSupport = await resolveSiteSupport(env, code, null, request_data.site_name ?? null);
-  const activation = await generateActivation(request_data, env, expiresAt, tier, null, siteSupport);
-  return activationResponse(activation, tier, expiresAt, siteSupport);
+  const activation = await generateActivation(request_data, env, expiresAt, tier, null, siteSupport, fallbackUntil);
+  return activationResponse(activation, tier, expiresAt, siteSupport, fallbackUntil);
 }
 async function handleAdminPanel(request: Request, env: Env): Promise<Response> {
   const auth = request.headers.get("Authorization");
@@ -504,6 +542,7 @@ async function generateActivation(
   tier: string,
   device_limit: number | null,
   siteSupport: SiteSupport,
+  fallbackUntil: number | null = null,
 ): Promise<string> {
   const expiresAt = polarExpiresAt ? new Date(polarExpiresAt).toISOString() : null;
   const hasTier = !!tier;
@@ -528,6 +567,9 @@ async function generateActivation(
     }
     if (siteSupport.support_until != null) payload.support_until = siteSupport.support_until;
   }
+  // The perpetual fallback cutoff (Unix seconds) comes last, again only for a client that can verify it
+  // (signableFallback returns null otherwise).
+  if (fallbackUntil != null && fallbackAware(request_data.features)) payload.fallback_until = fallbackUntil;
   const payload_json = new TextEncoder().encode(JSON.stringify(payload));
   const private_key = hexToBytes(env.ED25519_PRIVATE_KEY);
   const signature = sign(payload_json, private_key);

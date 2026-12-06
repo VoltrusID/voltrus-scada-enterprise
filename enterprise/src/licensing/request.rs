@@ -16,6 +16,12 @@ pub const MAX_SITE_NAME_CHARS: usize = 120;
 /// client that lists it, because a build without them cannot verify such a file.
 const FEATURE_SITE_SUPPORT: &str = "site_support";
 
+/// Capability: this build verifies a signed `fallback_until` and honours it (the
+/// perpetual fallback licence, judged against [`super::verification::BUILD_RELEASED_AT`]).
+/// The issuer signs the field, and keeps signing a lapsed key that has one, only for
+/// a client that lists it.
+const FEATURE_FALLBACK: &str = "fallback";
+
 #[derive(Serialize, Deserialize, Debug)]
 pub struct LicenseRequest {
     version: u8,
@@ -79,7 +85,10 @@ pub fn build_request(license_key: &str, site_name: Option<&str>) -> anyhow::Resu
         timestamp,
         nonce,
         site_name,
-        features: vec![FEATURE_SITE_SUPPORT.to_string()],
+        features: vec![
+            FEATURE_SITE_SUPPORT.to_string(),
+            FEATURE_FALLBACK.to_string(),
+        ],
     };
 
     let json = serde_json::to_vec(&request)?;
@@ -119,7 +128,10 @@ mod tests {
         assert!(request.fingerprint.hash.starts_with("sha256:"));
         assert!(!request.nonce.is_empty());
         assert_eq!(request.site_name, None);
-        assert_eq!(request.features, vec!["site_support".to_string()]);
+        assert_eq!(
+            request.features,
+            vec!["site_support".to_string(), "fallback".to_string()]
+        );
     }
 
     #[test]
@@ -131,6 +143,7 @@ mod tests {
         let json: serde_json::Value = serde_json::from_slice(&data[REQUEST_MAGIC.len()..]).unwrap();
         assert_eq!(json["site_name"], "Plant 1, Line A");
         assert_eq!(json["features"][0], "site_support");
+        assert_eq!(json["features"][1], "fallback");
     }
 
     #[test]

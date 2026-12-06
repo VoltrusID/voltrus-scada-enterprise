@@ -75,6 +75,8 @@ export function setup(opts: {
   seated?: boolean;
   /** Console site / support rows; leave undefined for a console that has not been migrated (the tables do not exist). */
   consoleSite?: ConsoleSite;
+  /** scada_fallback.fallback_until (ms) of the key; undefined = console without the view (not migrated). */
+  consoleFallbackMs?: number | null;
 }): Harness {
   const bindings = fakeDb({
     "SELECT fingerprint_hash": () => opts.binding ?? null,
@@ -105,6 +107,9 @@ export function setup(opts: {
     "SELECT COUNT(*)": () => ({ n: opts.seated ? 1 : 0 }),
     "INSERT OR IGNORE INTO license_activations": () => null,
     ...siteRoutes,
+    ...(opts.consoleFallbackMs !== undefined
+      ? { "SELECT MAX(fallback_until)": () => ({ fallback_until: opts.consoleFallbackMs }) }
+      : {}),
   });
   const polarBodies: Record<string, unknown>[] = [];
   vi.stubGlobal(
@@ -153,6 +158,7 @@ export type Reply = {
   expires_at?: string | null;
   site?: { id: string; name: string } | null;
   support_until?: number | null;
+  fallback_until?: number | null;
 };
 export async function reply(res: Response): Promise<Reply> {
   return res.json();
@@ -167,6 +173,7 @@ export type Opened = {
   site_id?: string;
   site_name?: string;
   support_until?: number;
+  fallback_until?: number;
 };
 
 // Decode a VOLACT file and check its Ed25519 signature the way the SCADA server does: the payload is

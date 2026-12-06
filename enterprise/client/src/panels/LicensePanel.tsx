@@ -36,6 +36,10 @@ function describeExpiry(license: LicenseInfo): string {
   const date = new Date(license.expires_at).toLocaleDateString()
   if (license.grace) return `${date} (expired, grace period running: renew to keep enterprise features)`
   if (typeof license.days_remaining === 'number') return `${date} (${license.days_remaining} days left)`
+  // A lapsed subscription with no countdown runs on its perpetual fallback licence (12 paid months).
+  if (license.status === 'Valid' && new Date(license.expires_at).getTime() < Date.now()) {
+    return `Subscription ended ${date}. Perpetual fallback licence: this version keeps its add-on features; renew for newer versions and support.`
+  }
   return date
 }
 
