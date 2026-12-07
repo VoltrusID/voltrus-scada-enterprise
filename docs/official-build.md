@@ -62,7 +62,12 @@ plan without running any remote command; `--skip-upload` (`--build-only` in
    upload succeeded, with a semver-ordered version (0.47.1 is 47001) that the worker's
    `/latest` and `/downloads` serve.
 4. `deploy/deploy.sh [latest|VERSION]` installs a release on the VPS from the same
-   download worker.
+   download worker. It keeps the current install in `/opt/voltrus.prev`, waits up to
+   `VOLTRUS_READY_TIMEOUT` seconds (60) for `GET /api/v1/health/ready` to report
+   `"status":"ready"` and the new version, and otherwise puts the previous install back.
+   `deploy.sh --pair HOST_A HOST_B VERSION` upgrades a hot standby pair over ssh: the
+   standby, a controlled switchover, then the old primary (`deploy.sh --help`). Test:
+   `deploy/tests/deploy_test.sh`.
 
 ### Release integrity: provenance, checksums and SBOMs
 
