@@ -222,6 +222,30 @@ witness runs on a third machine.
 - **Measured** (lab): 1 failed probe in about 220 during an upgrade, with a 0.3 s switchover. See
   `core/docs/benchmarks/upgrade-availability.md`.
 
+### Choosing the witness (review 2026-12-07, grid telecontrol)
+
+* **No witness (the default) does not prevent two active nodes; it resolves them afterwards.** When the
+  pair link breaks between two healthy nodes, the standby promotes and the primary keeps acting: for the
+  partition both poll and **both write to devices** (two masters on one breaker). The epochs pick a
+  winner when the link heals and the loser's changes are discarded by a full sync. A node started this
+  way logs a warning. Any site that writes to devices (setpoints, switching, DNP3, IEC 104 commands)
+  should run `kind: arbiter`; the Kubernetes chart (`mode: pair`) does by default.
+* `tcp` and `http` witnesses protect an isolated node, not a broken link between two healthy nodes.
+* **The arbiter is a single point of control loss, by design.** If the active node cannot renew its
+  lease it stops acting (fenced), and the standby cannot take over without the arbiter either: no
+  split-brain, but no control until the arbiter is back. Put the arbiter on a third machine with its own
+  power and network path, and monitor it: the active node's `witness` status in `GET /api/v1/ha/status`
+  turns `ok: false` as soon as a renewal fails (at once when the arbiter refuses connections, only at
+  the lease end when packets are dropped). It is not raised as a system alarm yet. A pair of arbiters
+  or a quorum is a larger design, not built.
+* **Lease timing.** The active node stops acting when its lease ends on its own clock (`3/4` of the
+  lease after the renewal was sent, before the arbiter frees it), even while a renewal is still
+  hanging on a black-holed network. Until 2026-12-07 the end was checked only when a renewal failed,
+  which can take `2 × witness.timeout_ms`: the test
+  `an_isolated_primary_stops_at_its_lease_end_even_while_a_renewal_hangs` (lease 1 s, timeout 3000 ms)
+  measured 86 of 201 samples with both nodes active before the fix and 0 of 128 after (the isolated
+  primary stopped 740 ms after the cut, the standby was active at 1017 ms).
+
 ## Operations
 
 * `GET /api/v1/ha/active` (no sign-in): 200 on the active node, 503 otherwise, for load balancers.

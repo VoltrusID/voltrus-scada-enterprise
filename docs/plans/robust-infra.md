@@ -19,6 +19,21 @@ branch `feat/robust-infra`). This file lists what the Enterprise add-on changes 
 - **The Enterprise version** is reported in `x-voltrus-version` and readiness (`lib.rs`).
 - **`core` bumped** to the Core branch (readiness, drain, ledger, historian buffer).
 
+## Grid review H1–H3 (docs/enterprise/hot-standby-grid-review.md on spec/grid-protocols)
+
+- **H2 fixed:** a lease watchdog (`node.rs` `run_lease_watchdog`) fences the primary at its lease end
+  on its own clock, independent of a renewal that hangs. New test
+  `an_isolated_primary_stops_at_its_lease_end_even_while_a_renewal_hangs` (black hole between the
+  primary and the arbiter and on the pair link, lease 1 s, `timeout_ms` 3000): 86 of 201 dual-active
+  samples before, 0 of 128 after.
+- **H1:** documented in `hot-standby.md` (no witness = split-brain resolved afterwards) and a start-up
+  warning when HA runs without an arbiter; the Helm chart's pair mode uses an arbiter by default.
+  Refusing to start without an arbiter when writable telecontrol tags exist is not done (it needs the
+  driver-side notion of "writable tag").
+- **H3:** documented (arbiter loss stops control, by design). The system alarm on witness loss is not
+  built.
+- Not covered yet (H2 recommendation 3): a device-side dual-write detector in the pair test.
+
 ## Open
 
 - **E1, `deploy/deploy.sh`.**

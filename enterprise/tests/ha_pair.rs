@@ -50,6 +50,8 @@ struct Node {
     peer: String,
     role: &'static str,
     witness: Option<String>,
+    /// `witness.timeout_ms` (default 1000).
+    witness_timeout_ms: u64,
     ha_enabled: bool,
     extra_yaml: String,
     /// Extra environment of the process (the pair licensing test sets the machine
@@ -70,6 +72,7 @@ impl Node {
             peer,
             role,
             witness: None,
+            witness_timeout_ms: 1000,
             ha_enabled: true,
             extra_yaml: String::new(),
             env: Vec::new(),
@@ -99,7 +102,8 @@ impl Node {
             ));
             if let Some(w) = &self.witness {
                 y.push_str(&format!(
-                    "  witness:\n    kind: arbiter\n    address: \"{w}\"\n    timeout_ms: 1000\n"
+                    "  witness:\n    kind: arbiter\n    address: \"{w}\"\n    timeout_ms: {}\n",
+                    self.witness_timeout_ms
                 ));
             }
         }
@@ -1004,6 +1008,121 @@ impl Drop for Proxy {
             h.abort();
         }
     }
+}
+
+/// A TCP forwarder that can turn into a black hole: once stalled, new connections
+/// are accepted and read, but nothing is forwarded and nothing answers, as when
+/// packets are dropped on the way (no reset, the dialer only times out).
+struct StallProxy {
+    port: u16,
+    stalled: Arc<AtomicBool>,
+    accept: JoinHandle<()>,
+}
+
+impl StallProxy {
+    async fn start(upstream: String) -> StallProxy {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stalled = Arc::new(AtomicBool::new(false));
+        let st = stalled.clone();
+        let accept = tokio::spawn(async move {
+            loop {
+                let Ok((mut client, _)) = listener.accept().await else {
+                    continue;
+                };
+                let up = upstream.clone();
+                let stall = st.load(Ordering::SeqCst);
+                tokio::spawn(async move {
+                    if stall {
+                        let mut sink = tokio::io::sink();
+                        let _ = tokio::io::copy(&mut client, &mut sink).await;
+                    } else if let Ok(mut server) = TcpStream::connect(up).await {
+                        let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
+                    }
+                });
+            }
+        });
+        StallProxy {
+            port,
+            stalled,
+            accept,
+        }
+    }
+
+    fn stall(&self) {
+        self.stalled.store(true, Ordering::SeqCst);
+    }
+}
+
+impl Drop for StallProxy {
+    fn drop(&mut self) {
+        self.accept.abort();
+    }
+}
+
+/// The primary is cut off from everything (pair link and arbiter) by a black
+/// hole, with the longest renewal attempt the config allows for a 1 s lease:
+/// it must stop acting when its lease ends on its own clock, not when the
+/// stuck renewal finally times out, because the arbiter lets the standby take
+/// the lease right after it ends. Two active nodes at once is the failure.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_isolated_primary_stops_at_its_lease_end_even_while_a_renewal_hangs() {
+    let _serial = SERIAL.lock().await;
+    let root = tempfile::tempdir().unwrap();
+    let wport = free_port();
+    let l = TcpListener::bind(("127.0.0.1", wport)).await.unwrap();
+    let arbiter = tokio::spawn(voltrus_enterprise::ha::witness::run_arbiter_on(
+        l,
+        SECRET,
+        root.path().join("witness.json"),
+    ));
+
+    let mut a = Node::new(root.path(), "node-a", "primary", String::new());
+    let mut b = Node::new(root.path(), "node-b", "standby", String::new());
+    let proxy_to_b = Proxy::start(format!("127.0.0.1:{}", b.ha)).await;
+    let proxy_to_a = Proxy::start(format!("127.0.0.1:{}", a.ha)).await;
+    let a_to_arbiter = StallProxy::start(format!("127.0.0.1:{wport}")).await;
+    a.peer = format!("127.0.0.1:{}", proxy_to_b.port);
+    b.peer = format!("127.0.0.1:{}", proxy_to_a.port);
+    a.witness = Some(format!("127.0.0.1:{}", a_to_arbiter.port));
+    b.witness = Some(format!("127.0.0.1:{wport}"));
+    // Each renewal attempt may block for 2 x 3000 ms, far past the 1 s lease.
+    a.witness_timeout_ms = 3000;
+
+    seed_admin(&a.db()).await;
+    a.start();
+    wait_up(&a).await;
+    let api = Api::login(&a).await;
+    wait_role(&api, &a, "primary", Duration::from_secs(30)).await;
+    b.start();
+    wait_up(&b).await;
+    wait_streaming(&api, &b).await;
+    let monitor = DualActiveMonitor::start(api.clone(), a.http, b.http);
+    sleep(Duration::from_secs(2)).await;
+
+    let t = Instant::now();
+    a_to_arbiter.stall();
+    proxy_to_b.block();
+    proxy_to_a.block();
+    let fenced = wait_role(&api, &a, "fenced", Duration::from_secs(30)).await;
+    let a_stopped = t.elapsed();
+    let promoted = wait_role(&api, &b, "primary", Duration::from_secs(30)).await;
+    let b_started = t.elapsed();
+    assert_eq!(fenced["active"], false);
+    assert_eq!(promoted["active"], true);
+    sleep(Duration::from_secs(2)).await;
+    let (violations, samples) = monitor.finish().await;
+    measured(format!(
+        "isolated primary (black hole, witness timeout 3000 ms, lease 1 s): stopped after {} ms, standby active after {} ms, dual-active samples {violations} of {samples}",
+        a_stopped.as_millis(),
+        b_started.as_millis()
+    ));
+    assert!(samples > 30);
+    assert_eq!(
+        violations, 0,
+        "the isolated primary still acted after the standby took over"
+    );
+    arbiter.abort();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

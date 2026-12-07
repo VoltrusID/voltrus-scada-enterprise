@@ -173,6 +173,14 @@ impl Node {
         record: &NodeRecord,
     ) -> Result<Arc<Self>> {
         let witness = Witness::from_config(cfg.witness.as_ref(), &security)?;
+        if !witness.is_arbiter() {
+            tracing::warn!(
+                "HA: no arbiter witness. If the pair link breaks while both nodes run, both become \
+                 active and both poll and write to devices until the link heals; the loser's \
+                 changes are then discarded. Sites that write to devices should set \
+                 ha.witness.kind: arbiter (docs/enterprise/hot-standby.md, Failover safety)."
+            );
+        }
         let now = Instant::now();
         let dynamic = Dyn {
             role_since: Some(now),
@@ -234,6 +242,9 @@ impl Node {
         // changes go through go_active / go_passive.
         super::kube::label_role(voltrus::node_role::is_active());
         tokio::spawn(self.clone().run_listener());
+        if self.witness.is_arbiter() {
+            tokio::spawn(self.clone().run_lease_watchdog());
+        }
         tokio::spawn(self.clone().run_connector());
         tokio::spawn(self.clone().run_monitor());
         tracing::info!(
@@ -800,6 +811,33 @@ impl Node {
     }
 
     // ── the monitor ──
+
+    /// With an arbiter, the primary stops acting when its lease ends on its own
+    /// clock. The monitor renews the lease, but a renewal can block for up to
+    /// twice the witness timeout (a black-holed network), longer than the
+    /// lease: checking the end only when a renewal fails let a cut-off primary
+    /// keep acting after the arbiter had already let the standby take over.
+    /// The lease end is `sent + ttl * 3/4`, before the arbiter frees it.
+    async fn run_lease_watchdog(self: Arc<Self>) {
+        let tick =
+            (self.cfg.heartbeat / 8).clamp(Duration::from_millis(20), Duration::from_millis(100));
+        let mut interval = tokio::time::interval(tick);
+        loop {
+            interval.tick().await;
+            if self.role() != HaRole::Primary || self.switching.load(Ordering::SeqCst) {
+                continue;
+            }
+            let expired = lock(&self.lease_until).is_some_and(|t| Instant::now() >= t);
+            if expired {
+                self.set_witness(
+                    Some(false),
+                    Some("lease expired before a renewal answered".into()),
+                );
+                self.fence("the witness lease ran out before it could be renewed")
+                    .await;
+            }
+        }
+    }
 
     async fn run_monitor(self: Arc<Self>) {
         let tick =
