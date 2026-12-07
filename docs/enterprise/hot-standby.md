@@ -206,6 +206,22 @@ than the log holds (4 million changes) it takes a full sync instead.
   secret must be long and random. A configured certificate is optional; by default
   each node generates one at start.
 
+## Kubernetes
+
+The Core Helm chart (`core/deploy/helm/voltrus-scada`, `mode: pair`) runs the pair as a StatefulSet:
+`voltrus-0` starts as the primary and `voltrus-1` as the standby, each with its own volume, and the
+witness runs on a third machine.
+
+- **Routing.** With `VOLTRUS_HA_LABEL_POD=1` (the chart sets it), each node labels its own pod
+  `voltrus.io/role=active|standby` through the in-cluster API. A node that takes over also labels its
+  partner `standby`. The `voltrus` Service selects `role=active`.
+- **Moving browsers.** A node that stops being active asks its browsers to reconnect (WebSocket close
+  1012), so they move to the new active node.
+- **Upgrades** restart the standby, switch over, then restart the other node: `upgrade-pair.sh`, or
+  the chart's hook Job under Helm and Argo CD.
+- **Measured** (lab): 1 failed probe in about 220 during an upgrade, with a 0.3 s switchover. See
+  `core/docs/benchmarks/upgrade-availability.md`.
+
 ## Operations
 
 * `GET /api/v1/ha/active` (no sign-in): 200 on the active node, 503 otherwise, for load balancers.
