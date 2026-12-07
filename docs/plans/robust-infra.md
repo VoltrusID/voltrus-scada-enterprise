@@ -11,7 +11,7 @@ branch `feat/robust-infra`). This file lists what the Enterprise add-on changes 
   labels its partner `standby` (`HA_PEER_POD`, set by the image's entrypoint). A frozen former active
   node cannot remove its own label, and the Core chart's `voltrus` Service selects the label.
   - Measured, active node frozen for 40 s: before the partner label, timeouts lasted the whole freeze
-    (18 failed probes); after it, 4 failed probes, all within 6.3 s of the freeze.
+    (18 failed probes); after it, 4 failed probes per run, all within 6.3 s of the first one.
 - **Reconnect on demotion** (`node.rs` `go_passive`). Browsers get WebSocket close 1012 and reconnect
   through the Service to the new active node.
 - **Schema ledger tables are node-local** (`store.rs`). `schema_migrations` and `schema_versions`
@@ -23,7 +23,7 @@ branch `feat/robust-infra`). This file lists what the Enterprise add-on changes 
   the new install is not ready within 60 s, and `--pair` upgrades standby, switchover, old primary.
   `deploy/tests/deploy_test.sh` (fake sudo, systemctl, curl, ssh): 36 passed, 0 failed.
 
-## Grid review H1–H3 (docs/enterprise/hot-standby-grid-review.md on spec/grid-protocols)
+## Grid review H1–H3 ([docs/enterprise/hot-standby-grid-review.md](../enterprise/hot-standby-grid-review.md))
 
 - **H2 fixed:** a lease watchdog (`node.rs` `run_lease_watchdog`) fences the primary at its lease end
   on its own clock, independent of a renewal that hangs. New test
@@ -53,7 +53,7 @@ branch `feat/robust-infra`). This file lists what the Enterprise add-on changes 
 
 - **Licence in containers and pods (S6).** Decided 2026-12-07: installation-bound licences, chosen
   when the licence is issued; hardware binding stays the default. **Built on
-  `feat/robust-infra-licence`, worker not deployed.**
+  this branch; the activation worker is not deployed.**
   - Installation id: a random UUID in `enterprise_installation` (`licensing/installation.rs`), created
     on first use. The table replicates, so a pair shares one id; the active node re-logs the row at
     every start (`runtime.rs`) and on promotion (`ha/node.rs`) so a pair that predates the table converges on its id.

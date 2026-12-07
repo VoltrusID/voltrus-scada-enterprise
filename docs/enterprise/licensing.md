@@ -403,9 +403,10 @@ repository can sign one, by design.
 * `cargo run --example sign_activation -- --key FILE --tier enterprise
   --installation-id <ID> --out activation.bin` signs an installation-bound test file
   (with a test key; the official binary does not accept it).
-  `installation_bound_*` and `the_binding_cannot_be_switched_or_moved` in
-  `activation.rs`, and `worker/license-activate/test/installation.test.ts`, share a
-  worker-issued installation-bound vector.
+  `worker_issued_installation_activation_verifies_with_its_id` in `activation.rs` and
+  `worker/license-activate/test/installation.test.ts` share a worker-issued
+  installation-bound vector; `installation_binding_checks_the_id_and_ignores_the_hardware`
+  and `the_binding_cannot_be_switched_or_moved` cover verification.
 * `VOLTRUS_ACTIVATION_URL` points online activation and renewal at another activation
   server (e.g. `wrangler dev` of `worker/license-activate`); its files only verify if
   it signs with a production key.
