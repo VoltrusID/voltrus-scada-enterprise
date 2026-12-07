@@ -25,6 +25,11 @@ pub struct Target {
     pub api: String,
     pub namespace: String,
     pub pod: String,
+    /// The partner's pod (`HA_PEER_POD`, set by the image's entrypoint). A node
+    /// that takes over labels it standby too: a frozen or partitioned former
+    /// active node cannot remove its own `active` label, and the Service would
+    /// keep sending operators to it until Kubernetes declares its node dead.
+    pub peer: Option<String>,
 }
 
 /// `None` unless `VOLTRUS_HA_LABEL_POD` is `1`/`true` and the pod identity is known.
@@ -47,10 +52,12 @@ pub fn target_from_env(get: impl Fn(&str) -> Option<String>) -> Option<Target> {
     } else {
         host
     };
+    let peer = get("HA_PEER_POD").filter(|p| !p.is_empty() && *p != pod);
     Some(Target {
         api: format!("https://{host}:{port}"),
         namespace,
         pod,
+        peer,
     })
 }
 
@@ -61,7 +68,7 @@ pub fn patch_body(active: bool) -> serde_json::Value {
     })
 }
 
-async fn patch(target: &Target, active: bool) -> Result<()> {
+async fn patch(target: &Target, pod: &str, active: bool) -> Result<()> {
     let token = std::fs::read_to_string(format!("{SA_DIR}/token"))
         .context("no service account token (automountServiceAccountToken off?)")?;
     let ca = std::fs::read(format!("{SA_DIR}/ca.crt")).context("no service account CA")?;
@@ -71,7 +78,7 @@ async fn patch(target: &Target, active: bool) -> Result<()> {
         .build()?;
     let url = format!(
         "{}/api/v1/namespaces/{}/pods/{}",
-        target.api, target.namespace, target.pod
+        target.api, target.namespace, pod
     );
     let resp = client
         .patch(url)
@@ -99,11 +106,19 @@ pub fn label_role(active: bool) {
         return;
     };
     tokio::spawn(async move {
+        // Taking over: first take the label off the partner, so the Service
+        // never has two "active" endpoints, then put it on this pod.
+        if active && let Some(peer) = target.peer.clone() {
+            match patch(&target, &peer, false).await {
+                Ok(()) => tracing::info!("HA: labelled partner pod {peer} {LABEL}=standby"),
+                Err(e) => tracing::warn!("HA: cannot label partner pod {peer}: {e:#}"),
+            }
+        }
         for attempt in 1..=5u32 {
             if GENERATION.load(Ordering::SeqCst) != mine {
                 return;
             }
-            match patch(&target, active).await {
+            match patch(&target, &target.pod, active).await {
                 Ok(()) => {
                     tracing::info!(
                         "HA: labelled pod {} {LABEL}={}",
@@ -161,6 +176,29 @@ mod tests {
         assert_eq!(t.api, "https://10.96.0.1:443");
         assert_eq!(t.namespace, "scada");
         assert_eq!(t.pod, "voltrus-1");
+        assert_eq!(t.peer, None);
+    }
+
+    #[test]
+    fn the_partner_pod_comes_from_the_entrypoint() {
+        let t = target_from_env(env(&[
+            ("VOLTRUS_HA_LABEL_POD", "1"),
+            ("POD_NAME", "voltrus-1"),
+            ("POD_NAMESPACE", "scada"),
+            ("KUBERNETES_SERVICE_HOST", "10.96.0.1"),
+            ("HA_PEER_POD", "voltrus-0"),
+        ]))
+        .unwrap();
+        assert_eq!(t.peer.as_deref(), Some("voltrus-0"));
+        let own = target_from_env(env(&[
+            ("VOLTRUS_HA_LABEL_POD", "1"),
+            ("POD_NAME", "voltrus-1"),
+            ("POD_NAMESPACE", "scada"),
+            ("KUBERNETES_SERVICE_HOST", "10.96.0.1"),
+            ("HA_PEER_POD", "voltrus-1"),
+        ]))
+        .unwrap();
+        assert_eq!(own.peer, None, "never its own pod");
     }
 
     #[test]
