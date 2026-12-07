@@ -1,6 +1,6 @@
 -- voltrus-licenses (fdbe7ce9-aa43-479a-b026-26cd2f2d2bb9): the full current schema, for a fresh database.
 -- The deployed database was created before the per-site columns: bring it up to date with
--- `wrangler d1 migrations apply voltrus-licenses --remote` (migrations/0001_per_site_support.sql); do not
+-- `wrangler d1 migrations apply voltrus-licenses --remote` (migrations/0001_per_site_support.sql, 0002_installation_binding.sql); do not
 -- run this file's CREATE TABLE against it expecting the columns to appear (IF NOT EXISTS skips it).
 CREATE TABLE IF NOT EXISTS license_bindings (
   license_key TEXT PRIMARY KEY,
@@ -35,6 +35,15 @@ CREATE TABLE IF NOT EXISTS activation_signings (
   license_key TEXT PRIMARY KEY,
   key_id TEXT NOT NULL,
   signed_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- How a key is bound (migrations/0002_installation_binding.sql, src/installation.ts). No row = hardware, the
+-- default. For an installation-bound key the bound device stored above (fingerprint_hash) and in console seats
+-- (license_activations.device_id) is "installation:<installation id>".
+CREATE TABLE IF NOT EXISTS license_binding_modes (
+  license_key TEXT PRIMARY KEY,
+  binding TEXT NOT NULL CHECK (binding IN ('hardware', 'installation')),
+  set_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
 -- CONSOLE_DB contract (voltrus-console D1, migration 0055_scada_per_site_support.sql). Read-mostly from this

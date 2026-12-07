@@ -58,7 +58,10 @@ export function fakeDb(routes: Record<string, (args: unknown[]) => unknown>): Fa
           return {
             first: async () => run() ?? null,
             run: async () => ({ meta: { changes: 1, last_row_id: 1 }, result: run() }),
-            all: async () => ({ results: [run()] }),
+            all: async () => {
+              const r = run();
+              return { results: Array.isArray(r) ? r : [r] };
+            },
           };
         },
       };
@@ -77,12 +80,18 @@ export function setup(opts: {
   consoleSite?: ConsoleSite;
   /** scada_fallback.fallback_until (ms) of the key; undefined = console without the view (not migrated). */
   consoleFallbackMs?: number | null;
+  /** license_binding_modes.binding of the key; undefined/null = no row (hardware). */
+  bindingMode?: string | null;
+  /** Console seats' device ids (for /admin/binding). */
+  seatDevices?: string[];
 }): Harness {
   const bindings = fakeDb({
     "SELECT fingerprint_hash": () => opts.binding ?? null,
     "UPDATE license_bindings": () => null,
     "INSERT INTO license_bindings": () => null,
     "INSERT INTO activation_signings": () => null,
+    "SELECT binding FROM license_binding_modes": () => (opts.bindingMode ? { binding: opts.bindingMode } : null),
+    "INSERT INTO license_binding_modes": () => null,
   });
   const cs = opts.consoleSite;
   // The site row the console would hold after an INSERT OR IGNORE of this worker.
@@ -106,6 +115,7 @@ export function setup(opts: {
     "SELECT id FROM license_activations": () => (opts.seated ? { id: "seat-1" } : null),
     "SELECT COUNT(*)": () => ({ n: opts.seated ? 1 : 0 }),
     "INSERT OR IGNORE INTO license_activations": () => null,
+    "SELECT a.device_id": () => (opts.seatDevices ?? []).map((device) => ({ device })),
     ...siteRoutes,
     ...(opts.consoleFallbackMs !== undefined
       ? { "SELECT MAX(fallback_until)": () => ({ fallback_until: opts.consoleFallbackMs }) }
@@ -132,6 +142,8 @@ export function setup(opts: {
 }
 
 // The VOLREQ file the app uploads. `extra` adds request fields (site_name, features).
+export const INSTALLATION_ID = "0b0e8a5c-1f3a-4f6e-9d0a-5d1d8f4c7a11";
+
 export function volreq(key = KEY, fingerprint = FP, extra: Record<string, unknown> = {}): Blob {
   return new Blob([
     "VOLREQ\x01" + JSON.stringify({ license_key: key, fingerprint: { hash: fingerprint, components: { hostname: "plant-1" } }, ...extra }),
@@ -159,6 +171,8 @@ export type Reply = {
   site?: { id: string; name: string } | null;
   support_until?: number | null;
   fallback_until?: number | null;
+  binding?: string;
+  installation_id?: string | null;
 };
 export async function reply(res: Response): Promise<Reply> {
   return res.json();
@@ -174,6 +188,8 @@ export type Opened = {
   site_name?: string;
   support_until?: number;
   fallback_until?: number;
+  binding?: string;
+  installation_id?: string;
 };
 
 // Decode a VOLACT file and check its Ed25519 signature the way the SCADA server does: the payload is

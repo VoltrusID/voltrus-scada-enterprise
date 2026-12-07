@@ -4,14 +4,33 @@ import { renderDay0, renderDay3, renderDay10, sendEmail, verifyUnsubToken } from
 import type { Env, PolarKeyInfo } from "./env";
 import { cleanSiteName, resolveSiteSupport, siteAware, type SiteSupport } from "./site-support";
 import { fallbackAware, readFallback } from "./fallback";
+import {
+  BINDING_HARDWARE,
+  BINDING_INSTALLATION,
+  INSTALLATION_DEVICE_PREFIX,
+  cleanInstallationId,
+  installationAware,
+  installationDevice,
+  readBindingMode,
+  type BindingMode,
+} from "./installation";
 
 interface LicenseRequest {
   license_key: string;
   fingerprint: { hash: string; components?: Record<string, string> };
   /** Name of the site a key without a site is issued for (sanitised on parse). */
   site_name?: string | null;
-  /** Capabilities of the client: "site_support" (it can verify the per-site signed fields), "fallback" (fallback_until). */
+  /** Capabilities of the client: "site_support" (it can verify the per-site signed fields), "fallback" (fallback_until), "installation_binding" (binding + installation_id). */
   features?: string[];
+  /** The host's installation id (sanitised on parse; null when absent or malformed). Used only for a key issued with installation binding. */
+  installation_id?: string | null;
+}
+
+/** What an activation is bound to: the device string stored for the key, and the installation id to sign (installation binding only). */
+interface Bound {
+  mode: BindingMode;
+  device: string;
+  installationId: string | null;
 }
 
 interface BindingRow {
@@ -69,6 +88,9 @@ export default {
       }
       if (path === "/admin/transfer" && request.method === "POST") {
         return await handleTransfer(request, env);
+      }
+      if (path === "/admin/binding" && request.method === "POST") {
+        return await handleSetBinding(request, env);
       }
       if (path.startsWith("/releases/") && request.method === "GET") {
         return await handleReleaseDownload(request, env, path);
@@ -199,7 +221,8 @@ type ActivateMode = "activate" | "renew";
 
 // Every refusal carries a machine-readable `code` next to the human `error`:
 //   invalid_request, invalid_key, revoked, inactive, expired, not_activated, fingerprint_mismatch,
-//   seats_full, unavailable (transient: Polar or the console could not be read, retry later).
+//   seats_full, installation_binding_unsupported (the key is installation-bound and the client cannot verify
+//   that or sent no installation id), unavailable (transient: Polar or the console could not be read, retry later).
 function refuse(error: string, status: number, code: string): Response {
   return jsonResponse({ success: false, error, code }, status);
 }
@@ -209,7 +232,8 @@ function activationResponse(
   tier: string,
   expiresAt: string | null | undefined,
   siteSupport: SiteSupport,
-  fallbackUntil: number | null
+  fallbackUntil: number | null,
+  bound: Bound
 ): Response {
   return jsonResponse(
     {
@@ -219,7 +243,9 @@ function activationResponse(
       expires_at: expiresAt ? new Date(expiresAt).toISOString() : null,
       site: siteSupport.site,
       support_until: siteSupport.support_until,
-      fallback_until: fallbackUntil
+      fallback_until: fallbackUntil,
+      binding: bound.mode,
+      installation_id: bound.installationId
     },
     200
   );
@@ -228,6 +254,32 @@ function activationResponse(
 /** The fallback to sign for this request: only for a client that can verify it. */
 async function signableFallback(env: Env, request_data: LicenseRequest, code: string): Promise<number | null> {
   return fallbackAware(request_data.features) ? readFallback(env, code) : null;
+}
+
+// What the activation for this key binds to, from how the key was issued (license_binding_modes). A hardware key
+// binds to the fingerprint hash as always. An installation-bound key binds to the installation id the host sent,
+// and is refused for a client that cannot verify that or sent no id (an older build) rather than signed for its
+// hardware.
+async function resolveBound(env: Env, request_data: LicenseRequest, licenseCode: string): Promise<Bound | Response> {
+  let mode: BindingMode;
+  try {
+    mode = await readBindingMode(env, licenseCode);
+  } catch (e) {
+    console.error(`binding mode lookup failed for ${licenseCode}: ${e instanceof Error ? e.message : String(e)}`);
+    return refuse("The licence store could not be read. Try again shortly.", 503, "unavailable");
+  }
+  if (mode === BINDING_HARDWARE) {
+    return { mode, device: request_data.fingerprint.hash, installationId: null };
+  }
+  const id = request_data.installation_id ?? null;
+  if (!installationAware(request_data.features) || !id) {
+    return refuse(
+      "This licence is bound to an installation. Update Voltrus SCADA Enterprise to a version with installation binding, and create the request on the installation itself (with its config).",
+      400,
+      "installation_binding_unsupported"
+    );
+  }
+  return { mode, device: installationDevice(id), installationId: id };
 }
 
 // The request is the VOLREQ file the app builds for /activate (multipart field `file`), or the same
@@ -253,6 +305,8 @@ async function handleActivate(request: Request, env: Env, mode: ActivateMode): P
   if (/^\s*VLT-/i.test(request_data.license_key)) {
     return activateConsoleLicense(request_data, env, mode);
   }
+  const bound = await resolveBound(env, request_data, request_data.license_key);
+  if (bound instanceof Response) return bound;
   const existing = await env.DB.prepare(
     "SELECT fingerprint_hash, revoked, tier, device_limit, site_id, site_name, support_until FROM license_bindings WHERE license_key = ?"
   ).bind(request_data.license_key).first<{
@@ -270,7 +324,7 @@ async function handleActivate(request: Request, env: Env, mode: ActivateMode): P
   if (!existing && mode === "renew") {
     return refuse("License is not activated on this device. Activate it first.", 404, "not_activated");
   }
-  if (existing && existing.fingerprint_hash !== request_data.fingerprint.hash) {
+  if (existing && existing.fingerprint_hash !== bound.device) {
     return refuse("License already bound to a different device. Contact support to transfer.", 403, "fingerprint_mismatch");
   }
   // Re-activating the bound device (lost activation file, tier upgrade, renewal) must not spend a Polar usage.
@@ -281,7 +335,7 @@ async function handleActivate(request: Request, env: Env, mode: ActivateMode): P
     // keeps the add-on only on builds released on or before it. A refund removes the fallback (console).
     if (polarValid.code === "revoked" && existing) {
       const fallbackUntil = await signableFallback(env, request_data, request_data.license_key);
-      if (fallbackUntil !== null) return signFallbackOnly(request_data, env, existing, fallbackUntil);
+      if (fallbackUntil !== null) return signFallbackOnly(request_data, env, existing, fallbackUntil, bound);
     }
     return refuse(polarValid.error, polarValid.code === "unavailable" ? 503 : 403, polarValid.code);
   }
@@ -302,11 +356,11 @@ async function handleActivate(request: Request, env: Env, mode: ActivateMode): P
   } else {
     await env.DB.prepare(
       "INSERT INTO license_bindings (license_key, fingerprint_hash, tier, device_limit, site_id, site_name, support_until) VALUES (?, ?, ?, ?, ?, ?, ?)"
-    ).bind(request_data.license_key, request_data.fingerprint.hash, tier, device_limit, site_id, site_name, siteSupport.support_until).run();
+    ).bind(request_data.license_key, bound.device, tier, device_limit, site_id, site_name, siteSupport.support_until).run();
   }
   const fallbackUntil = await signableFallback(env, request_data, request_data.license_key);
-  const activation = await generateActivation(request_data, env, expires_at, tier, device_limit, siteSupport, fallbackUntil);
-  return activationResponse(activation, tier, expires_at, siteSupport, fallbackUntil);
+  const activation = await generateActivation(request_data, env, expires_at, tier, device_limit, siteSupport, fallbackUntil, bound.installationId);
+  return activationResponse(activation, tier, expires_at, siteSupport, fallbackUntil, bound);
 }
 
 // A lapsed subscription key with a perpetual fallback, on the device it is bound to: signed with the bound tier,
@@ -315,14 +369,15 @@ async function signFallbackOnly(
   request_data: LicenseRequest,
   env: Env,
   existing: { tier: string | null; device_limit: number | null; site_id?: string | null; site_name?: string | null; support_until?: number | null },
-  fallbackUntil: number
+  fallbackUntil: number,
+  bound: Bound
 ): Promise<Response> {
   const tier = existing.tier ?? DEFAULT_TIER;
   const expiresAt = new Date(fallbackUntil * 1000).toISOString();
   console.log(`Activation (fallback): license_key=${request_data.license_key}, tier=${tier}, fallback_until=${fallbackUntil}`);
   const siteSupport = await resolveSiteSupport(env, request_data.license_key, existing, null);
-  const activation = await generateActivation(request_data, env, expiresAt, tier, existing.device_limit, siteSupport, fallbackUntil);
-  return activationResponse(activation, tier, expiresAt, siteSupport, fallbackUntil);
+  const activation = await generateActivation(request_data, env, expiresAt, tier, existing.device_limit, siteSupport, fallbackUntil, bound.installationId);
+  return activationResponse(activation, tier, expiresAt, siteSupport, fallbackUntil, bound);
 }
 
 // Console-issued VLT-* licenses (console.voltrus.id card and saldo purchases) live in the
@@ -341,13 +396,15 @@ async function activateConsoleLicense(request_data: LicenseRequest, env: Env, mo
   if (lic.status !== "active") {
     return refuse("License is not active", 403, lic.status === "revoked" ? "revoked" : "inactive");
   }
+  const bound = await resolveBound(env, request_data, code);
+  if (bound instanceof Response) return bound;
   // A lapsed licence that earned a perpetual fallback is still signed (its expiry stays in the past) for a
   // client that honours the fallback; anything else is refused as before.
   const fallbackUntil = await signableFallback(env, request_data, code);
   if (lic.expires_at && lic.expires_at < Date.now() && fallbackUntil === null) {
     return refuse("License is expired", 403, "expired");
   }
-  const device = request_data.fingerprint.hash;
+  const device = bound.device;
   const seated = await env.CONSOLE_DB.prepare(
     "SELECT id FROM license_activations WHERE license_id = ? AND device_id = ?"
   ).bind(lic.id, device).first<{ id: string }>();
@@ -376,8 +433,8 @@ async function activateConsoleLicense(request_data: LicenseRequest, env: Env, mo
   const expiresAt = lic.expires_at ? new Date(lic.expires_at).toISOString() : null;
   // Sign the key exactly as the host sent it: the binary matches it against its own config.
   const siteSupport = await resolveSiteSupport(env, code, null, request_data.site_name ?? null);
-  const activation = await generateActivation(request_data, env, expiresAt, tier, null, siteSupport, fallbackUntil);
-  return activationResponse(activation, tier, expiresAt, siteSupport, fallbackUntil);
+  const activation = await generateActivation(request_data, env, expiresAt, tier, null, siteSupport, fallbackUntil, bound.installationId);
+  return activationResponse(activation, tier, expiresAt, siteSupport, fallbackUntil, bound);
 }
 async function handleAdminPanel(request: Request, env: Env): Promise<Response> {
   const auth = request.headers.get("Authorization");
@@ -431,6 +488,57 @@ async function handleTransfer(request: Request, env: Env): Promise<Response> {
   await env.DB.prepare("UPDATE license_bindings SET revoked = 1 WHERE license_key = ?").bind(license_key).run();
   return jsonResponse({ success: true, message: "License transfer: previous binding revoked" }, 200);
 }
+// Choose how a key is bound, when the licence is issued: {"license_key": "...", "binding": "installation" | "hardware"}
+// (JSON or form fields). Refused (409) while the key is active on a device bound the other way: switching then
+// would break that installation's next renewal. Release the seat (console keys) or transfer the binding first.
+async function handleSetBinding(request: Request, env: Env): Promise<Response> {
+  const auth = request.headers.get("Authorization");
+  if (!auth || !timingSafeEqual(auth, `Bearer ${env.ADMIN_TOKEN}`)) {
+    return new Response("Unauthorized", { status: 401 });
+  }
+  let raw: { license_key?: unknown; binding?: unknown } = {};
+  if ((request.headers.get("Content-Type") ?? "").includes("application/json")) {
+    raw = ((await request.json().catch(() => null)) ?? {}) as typeof raw;
+  } else {
+    const form = await request.formData().catch(() => null);
+    raw = { license_key: form?.get("license_key"), binding: form?.get("binding") };
+  }
+  const binding = raw.binding;
+  if (typeof raw.license_key !== "string" || !raw.license_key.trim()) {
+    return jsonResponse({ error: "Missing license_key" }, 400);
+  }
+  if (binding !== BINDING_HARDWARE && binding !== BINDING_INSTALLATION) {
+    return jsonResponse({ error: `binding must be "${BINDING_HARDWARE}" or "${BINDING_INSTALLATION}"` }, 400);
+  }
+  // The key as the host sends it: console codes are matched upper-cased, Polar keys exactly.
+  const key = /^\s*VLT-/i.test(raw.license_key) ? raw.license_key.trim().toUpperCase() : raw.license_key;
+  const devices: string[] = [];
+  if (key.startsWith("VLT-")) {
+    const seats = await env.CONSOLE_DB.prepare(
+      "SELECT a.device_id AS device FROM license_activations a JOIN licenses l ON l.id = a.license_id WHERE l.code = ? AND l.app_slug = 'scada'"
+    ).bind(key).all<{ device: string }>();
+    for (const seat of seats.results ?? []) if (seat?.device) devices.push(seat.device);
+  } else {
+    const row = await env.DB.prepare("SELECT fingerprint_hash, revoked FROM license_bindings WHERE license_key = ?")
+      .bind(key)
+      .first<{ fingerprint_hash: string; revoked: number }>();
+    if (row && !row.revoked) devices.push(row.fingerprint_hash);
+  }
+  const wantInstallation = binding === BINDING_INSTALLATION;
+  const conflicting = devices.filter((d) => d.startsWith(INSTALLATION_DEVICE_PREFIX) !== wantInstallation);
+  if (conflicting.length > 0) {
+    return jsonResponse(
+      { error: `The key is active on ${conflicting.length} device(s) bound the other way. Release or transfer them first.`, code: "binding_in_use" },
+      409
+    );
+  }
+  await env.DB.prepare(
+    "INSERT INTO license_binding_modes (license_key, binding, set_at) VALUES (?, ?, CURRENT_TIMESTAMP) " +
+      "ON CONFLICT(license_key) DO UPDATE SET binding = excluded.binding, set_at = excluded.set_at"
+  ).bind(key, binding).run();
+  console.log(`Binding mode: license_key=${key}, binding=${binding}`);
+  return jsonResponse({ success: true, license_key: key, binding }, 200);
+}
 function parseRequestFile(bytes: Uint8Array): LicenseRequest | null {
   const magic = new TextDecoder().decode(bytes.slice(0, 7));
   if (magic !== "VOLREQ\x01") return null;
@@ -447,7 +555,8 @@ function parseLicenseRequest(data: any): LicenseRequest | null {
     license_key: data.license_key,
     fingerprint: data.fingerprint,
     site_name: cleanSiteName(data.site_name),
-    features: Array.isArray(data.features) ? data.features.filter((f: unknown) => typeof f === "string") : []
+    features: Array.isArray(data.features) ? data.features.filter((f: unknown) => typeof f === "string") : [],
+    installation_id: cleanInstallationId(data.installation_id)
   };
 }
 // tier null: the key is valid but its purchase couldn't be resolved.
@@ -543,6 +652,7 @@ async function generateActivation(
   device_limit: number | null,
   siteSupport: SiteSupport,
   fallbackUntil: number | null = null,
+  installationId: string | null = null,
 ): Promise<string> {
   const expiresAt = polarExpiresAt ? new Date(polarExpiresAt).toISOString() : null;
   const hasTier = !!tier;
@@ -570,6 +680,12 @@ async function generateActivation(
   // The perpetual fallback cutoff (Unix seconds) comes last, again only for a client that can verify it
   // (signableFallback returns null otherwise).
   if (fallbackUntil != null && fallbackAware(request_data.features)) payload.fallback_until = fallbackUntil;
+  // Installation binding comes last (src/installation.ts). resolveBound only passes an id for a client that lists
+  // "installation_binding"; the check here keeps an older client from ever getting fields it cannot verify.
+  if (installationId != null && installationAware(request_data.features)) {
+    payload.binding = BINDING_INSTALLATION;
+    payload.installation_id = installationId;
+  }
   const payload_json = new TextEncoder().encode(JSON.stringify(payload));
   const private_key = hexToBytes(env.ED25519_PRIVATE_KEY);
   const signature = sign(payload_json, private_key);
