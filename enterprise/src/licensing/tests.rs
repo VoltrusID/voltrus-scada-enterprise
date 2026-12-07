@@ -19,6 +19,8 @@ fn activation(tier: &str, expires_at: Option<&str>) -> LicenseActivation {
         site_name: None,
         support_until: None,
         fallback_until: None,
+        binding: None,
+        installation_id: None,
         signature: String::new(),
     }
 }

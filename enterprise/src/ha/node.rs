@@ -785,7 +785,10 @@ impl Node {
                 rec.needs_full_sync = false;
                 rec.last_failover_at = Some(now);
                 rec.last_failover_reason = Some(reason2);
-                store::save_node(c, &rec)
+                store::save_node(c, &rec)?;
+                // The pair converges on this node's installation id (installation-bound
+                // licences), also when the two ids diverged before this build replicated it.
+                crate::licensing::installation::announce(c)
             })
             .await?;
         self.epoch.fetch_max(new_epoch, Ordering::SeqCst);

@@ -279,15 +279,20 @@ pub async fn own_shareable(storage: &Storage) -> Option<Vec<u8>> {
     let row = storage.get_license_activation().await.ok().flatten();
     let blob = match row {
         Some(row) => {
-            let judged = tokio::task::spawn_blocking(move || {
+            let installation = super::verification::local_installation_id(storage).await;
+            tokio::task::spawn_blocking(move || {
                 let fp = super::fingerprint::collect_fingerprint();
-                let status = evaluate_row(&row, &fp, OffsetDateTime::now_utc());
+                let status = evaluate_row(
+                    &row,
+                    &fp,
+                    installation.as_deref(),
+                    OffsetDateTime::now_utc(),
+                );
                 covers_pair(&status).then_some(row.activation_blob)
             })
             .await
             .ok()
-            .flatten();
-            judged
+            .flatten()
         }
         None => None,
     };
@@ -425,6 +430,8 @@ mod tests {
                 site_name: None,
                 support_until: None,
                 fallback_until: None,
+                binding: None,
+                installation_id: None,
                 signature: String::new(),
             },
             confirmed_at,

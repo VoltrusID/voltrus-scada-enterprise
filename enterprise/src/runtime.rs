@@ -242,6 +242,26 @@ pub(crate) async fn start(ctx: StartContext) {
         tracing::error!("Part 11 and energy tables could not be created: {e:#}");
     }
 
+    // The installation id (installation-bound licences). Licence resolution created it
+    // at boot, before hot standby installed its capture triggers, so that first insert
+    // was never logged: the active node logs the row now, which ships it to the standby
+    // and gives the pair one id.
+    let active = voltrus::node_role::is_active();
+    if let Err(e) = ctx
+        .storage
+        .with_conn(move |c| {
+            licensing::installation::ensure(c)?;
+            if active && crate::ha::store::has_triggers(c)? {
+                crate::ha::store::install_triggers(c)?;
+                licensing::installation::announce(c)?;
+            }
+            Ok(())
+        })
+        .await
+    {
+        tracing::error!("The installation id could not be prepared: {e:#}");
+    }
+
     licensing::online::spawn_renewal_task(ctx.storage, ctx.license_status);
     // The partner of a licensed hot standby node runs with the licence it borrowed.
     licensing::pair::publish().await;

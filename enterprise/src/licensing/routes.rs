@@ -10,7 +10,7 @@ use serde_json::json;
 use voltrus::api::{AppState, AuthUser};
 use voltrus::license::LicenseStatus;
 
-use super::{cli, online, request};
+use super::{cli, installation, online, request, verification};
 
 #[derive(Debug, Deserialize)]
 pub struct ActivateBody {
@@ -80,7 +80,14 @@ pub async fn activate(
             }
         },
         (None, Some(key)) if !key.trim().is_empty() => {
-            match online::fetch_activation(key.trim(), body.site_name.as_deref()).await {
+            let installation_id = verification::local_installation_id(&state.storage).await;
+            match online::fetch_activation(
+                key.trim(),
+                body.site_name.as_deref(),
+                installation_id.as_deref(),
+            )
+            .await
+            {
                 Ok(blob) => blob,
                 Err(e) => return error(StatusCode::BAD_REQUEST, format!("{e:#}")),
             }
@@ -97,14 +104,30 @@ pub async fn activate(
 }
 
 /// POST /api/license/request: offline flow, returns the request file to upload at
-/// activate.voltrus.id.
-pub async fn request(Json(body): Json<RequestBody>) -> Response {
-    match request::build_request(body.license_key.trim(), body.site_name.as_deref()) {
+/// activate.voltrus.id. It carries this installation's id, used only by a key issued
+/// with installation binding.
+pub async fn request(State(state): State<AppState>, Json(body): Json<RequestBody>) -> Response {
+    let installation_id = verification::local_installation_id(&state.storage).await;
+    match request::build_request(
+        body.license_key.trim(),
+        body.site_name.as_deref(),
+        installation_id.as_deref(),
+    ) {
         Ok(data) => Json(json!({
             "request_base64": base64::engine::general_purpose::STANDARD.encode(data),
+            "installation_id": installation_id,
         }))
         .into_response(),
         Err(e) => error(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+/// GET /api/license/installation: this installation's id, which an
+/// installation-bound licence is signed for.
+pub async fn installation(State(state): State<AppState>) -> Response {
+    match installation::installation_id(&state.storage).await {
+        Ok(id) => Json(json!({ "installation_id": id })).into_response(),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
     }
 }
 

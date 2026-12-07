@@ -274,4 +274,8 @@ fn admin() -> Router<AppState> {
         .route("/api/license/activate", post(licensing::routes::activate))
         .route("/api/license/request", post(licensing::routes::request))
         .route("/api/license/refresh", post(licensing::routes::refresh))
+        .route(
+            "/api/license/installation",
+            get(licensing::routes::installation),
+        )
 }

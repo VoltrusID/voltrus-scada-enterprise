@@ -4,8 +4,9 @@ use voltrus::license::{LicenseSite, LicenseStatus};
 use voltrus::models::LicenseActivationRow;
 use voltrus::storage::Storage;
 
-use super::activation::{self, LicenseActivation};
+use super::activation::{self, Binding, LicenseActivation};
 use super::fingerprint::{self, Fingerprint};
+use super::installation;
 
 /// Days a lapsed monthly key keeps its add-on features, so a late renewal or an
 /// offline site does not lose features the moment the period ends.
@@ -28,7 +29,15 @@ fn iso_date(unix: i64) -> String {
 /// `Unactivated`; nothing here ever blocks the core.
 pub async fn resolve_license_status(storage: &Storage) -> LicenseStatus {
     match storage.get_license_activation().await {
-        Ok(Some(row)) => evaluate_row(&row, &fingerprint::collect_fingerprint(), OffsetDateTime::now_utc()),
+        Ok(Some(row)) => {
+            let installation = local_installation_id(storage).await;
+            evaluate_row(
+                &row,
+                &fingerprint::collect_fingerprint(),
+                installation.as_deref(),
+                OffsetDateTime::now_utc(),
+            )
+        }
         Ok(None) => LicenseStatus::Unactivated {
             message: "No licence activated. The core runs without one; activate a key to unlock Integrator or Enterprise features.".to_string(),
         },
@@ -41,10 +50,25 @@ pub async fn resolve_license_status(storage: &Storage) -> LicenseStatus {
     }
 }
 
-/// Judge a stored activation at `now` against the current machine fingerprint.
+/// This installation's id (created on first use), or `None` when the database
+/// cannot be written. An installation-bound licence never verifies without one.
+pub async fn local_installation_id(storage: &Storage) -> Option<String> {
+    match installation::installation_id(storage).await {
+        Ok(id) => Some(id),
+        Err(e) => {
+            tracing::error!("Could not read the installation id: {e:#}");
+            None
+        }
+    }
+}
+
+/// Judge a stored activation at `now` against what it is bound to: the current
+/// machine fingerprint (hardware binding, and every activation issued before
+/// installation binding existed) or this installation's id.
 pub fn evaluate_row(
     row: &LicenseActivationRow,
     current_fp: &Fingerprint,
+    installation_id: Option<&str>,
     now: OffsetDateTime,
 ) -> LicenseStatus {
     let activation = match activation::verify_activation_signature(&row.activation_blob) {
@@ -56,6 +80,34 @@ pub fn evaluate_row(
             };
         }
     };
+    evaluate_verified(&activation, row, current_fp, installation_id, now)
+}
+
+/// [`evaluate_row`] after the signature check: the binding, then expiry and grace.
+/// `row` supplies the fingerprint stored at activation (hardware binding).
+pub fn evaluate_verified(
+    activation: &LicenseActivation,
+    row: &LicenseActivationRow,
+    current_fp: &Fingerprint,
+    installation_id: Option<&str>,
+    now: OffsetDateTime,
+) -> LicenseStatus {
+    match activation.binding() {
+        Ok(Binding::Hardware) => {}
+        Ok(Binding::Installation(signed_id)) => {
+            if let Some(status) = installation_mismatch(&signed_id, installation_id) {
+                return status;
+            }
+            return evaluate_activation(activation, now);
+        }
+        Err(e) => {
+            tracing::error!("Licence binding not supported: {e:#}");
+            return LicenseStatus::InvalidSignature {
+                message: "This activation file uses a licence binding this version does not support. Please reactivate."
+                    .to_string(),
+            };
+        }
+    }
 
     let stored_fp = Fingerprint {
         hostname: row.fingerprint_hostname.clone(),
@@ -77,7 +129,17 @@ pub fn evaluate_row(
         };
     }
 
-    evaluate_activation(&activation, now)
+    evaluate_activation(activation, now)
+}
+
+/// An installation-bound licence verifies only when its signed installation id is
+/// this installation's id. Returns the status to report when it is not.
+pub fn installation_mismatch(signed_id: &str, local: Option<&str>) -> Option<LicenseStatus> {
+    (local != Some(signed_id)).then(|| LicenseStatus::InvalidFingerprint {
+        score: 0,
+        required: 1,
+        message: "Installation id mismatch. This licence is bound to another installation (a new or replaced database). Please reactivate.".to_string(),
+    })
 }
 
 /// Apply expiry, grace and the perpetual fallback to a signature-checked activation,
