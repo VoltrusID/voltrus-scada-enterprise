@@ -99,6 +99,7 @@ an unpaired standby D reported the licence as the reason it did not take over.
 | `sync_state: full_sync` for long | First copy or a standby that was away longer than the log holds; wait. Reads on the standby can fail meanwhile. |
 | `sync_state: error`, `sync_error` | The standby runs a different version; upgrade the standby first, then the primary. |
 | `role: fenced`, `promotion_blocked` | The node may not act: it lost its witness lease, or cannot reach peer and witness. It resumes by itself when they are back. |
+| Alarm `ha:witness` (critical) | The active node lost its witness: with an arbiter, control stops at the lease end and the standby cannot take over. Bring the witness back; the alarm clears when it answers. |
 | Both nodes active after a link failure | No witness configured: the epochs sort it out when the link heals, the loser resyncs. Configure an arbiter witness. |
 | Users must sign in again after a failover | `auth_secret` differs between the nodes. |
 | Snapshots, report files missing after failover | Files on disk (`snapshots/`, `reports/`) do not replicate, only database rows. |
@@ -236,8 +237,11 @@ witness runs on a third machine.
   split-brain, but no control until the arbiter is back. Put the arbiter on a third machine with its own
   power and network path, and monitor it: the active node's `witness` status in `GET /api/v1/ha/status`
   turns `ok: false` as soon as a renewal fails (at once when the arbiter refuses connections, only at
-  the lease end when packets are dropped). It is not raised as a system alarm yet. A pair of arbiters
-  or a quorum is a larger design, not built.
+  the lease end when packets are dropped). The node that consults the witness (the active or fenced node)
+  then raises a **critical system alarm**, source `ha:witness` (type `event`, in the alarm list, on the
+  WebSocket and through the notification rules of `ha:witness`), and clears it when the witness answers
+  again. A `tcp` or `http` witness that stops answering raises the same alarm. A pair of arbiters or a
+  quorum is a larger design, not built.
 * **Lease timing.** The active node stops acting when its lease ends on its own clock (`3/4` of the
   lease after the renewal was sent, before the arbiter frees it), even while a renewal is still
   hanging on a black-holed network. Until 2026-12-07 the end was checked only when a renewal failed,

@@ -130,6 +130,9 @@ pub struct Node {
     inbound: Arc<Semaphore>,
     /// A controlled hand-over is running: the node is passive on purpose.
     pub(super) switching: AtomicBool,
+    /// Whether the witness answered at the last check (`None`: not checked yet).
+    /// Raises and clears the witness alarm (`run_witness_alarm`).
+    witness_seen: watch::Sender<Option<bool>>,
 }
 
 /// Where a node stands when it starts.
@@ -211,6 +214,7 @@ impl Node {
             lease_until: Mutex::new(None),
             inbound: Arc::new(Semaphore::new(16)),
             switching: AtomicBool::new(false),
+            witness_seen: watch::channel(None).0,
         }))
     }
 
@@ -244,6 +248,9 @@ impl Node {
         tokio::spawn(self.clone().run_listener());
         if self.witness.is_arbiter() {
             tokio::spawn(self.clone().run_lease_watchdog());
+        }
+        if self.witness.kind_name().is_some() {
+            tokio::spawn(self.clone().run_witness_alarm());
         }
         tokio::spawn(self.clone().run_connector());
         tokio::spawn(self.clone().run_monitor());
@@ -944,9 +951,58 @@ impl Node {
     }
 
     fn set_witness(&self, ok: Option<bool>, detail: Option<String>) {
-        let mut d = lock(&self.dynamic);
-        d.witness_ok = ok;
-        d.witness_detail = detail;
+        {
+            let mut d = lock(&self.dynamic);
+            d.witness_ok = ok;
+            d.witness_detail = detail;
+        }
+        // Only a change wakes the alarm task; it never delays the caller (the
+        // lease watchdog fences right after this).
+        self.witness_seen.send_if_modified(|seen| {
+            let changed = *seen != ok;
+            *seen = ok;
+            changed
+        });
+    }
+
+    /// Raise the witness alarm when the witness stops answering, clear it when it
+    /// answers again (grid review H3; see `alarm.rs`). A standby does not consult
+    /// the witness, and its database is a copy of the active node's, so it leaves
+    /// the alarm to the node that does.
+    async fn run_witness_alarm(self: Arc<Self>) {
+        let mut seen = self.witness_seen.subscribe();
+        let kind = self.witness.kind_name().unwrap_or("witness");
+        while seen.changed().await.is_ok() {
+            let ok = *seen.borrow_and_update();
+            if self.role() == HaRole::Standby {
+                continue;
+            }
+            let rt = crate::try_rt();
+            let ws = rt.map(|rt| rt.ws_manager.as_ref());
+            let email = rt.and_then(|rt| rt.email_notifier.as_ref());
+            let result = match ok {
+                Some(false) => {
+                    let detail = lock(&self.dynamic).witness_detail.clone();
+                    let msg = super::alarm::message(&self.cfg.node_id, kind, detail.as_deref());
+                    super::alarm::raise(&self.storage, ws, email, &msg)
+                        .await
+                        .map(|raised| {
+                            if raised {
+                                tracing::error!("HA: {msg}");
+                            }
+                        })
+                }
+                Some(true) => super::alarm::clear(&self.storage, ws).await.map(|cleared| {
+                    if cleared {
+                        tracing::warn!("HA: the {kind} witness answers again; alarm cleared");
+                    }
+                }),
+                None => Ok(()),
+            };
+            if let Err(e) = result {
+                tracing::error!("HA: could not update the witness alarm: {e:#}");
+            }
+        }
     }
 
     async fn monitor_primary(self: &Arc<Self>, last_witness: &mut Instant) {

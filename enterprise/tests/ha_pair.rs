@@ -577,6 +577,19 @@ async fn poller_ids(api: &Api, n: &Node) -> Vec<String> {
     }
 }
 
+/// The witness alarms (`ha:witness`) of a node: (open, cleared).
+async fn witness_alarms(api: &Api, n: &Node) -> Option<(usize, usize)> {
+    let (200, Value::Array(all)) = api.get(n, "/api/v1/alarms?limit=500").await? else {
+        return None;
+    };
+    let mine: Vec<&Value> = all
+        .iter()
+        .filter(|a| a["source_key"] == "ha:witness")
+        .collect();
+    let open = mine.iter().filter(|a| a["resolved_at"].is_null()).count();
+    Some((open, mine.len() - open))
+}
+
 fn measured(line: String) {
     println!("MEASURED {line}");
 }
@@ -1199,9 +1212,42 @@ async fn a_partition_never_produces_two_primaries_with_an_arbiter() {
     );
 
     // 2. The primary loses the arbiter: it fences itself. Nobody else may act either.
+    assert_eq!(
+        witness_alarms(&api, &a).await,
+        Some((0, 0)),
+        "no alarm while the arbiter answers"
+    );
+    let t_lost = Instant::now();
     arbiter.abort();
     let fenced = wait_role(&api, &a, "fenced", Duration::from_secs(15)).await;
     assert_eq!(fenced["active"], false);
+    // It says so with a system alarm (grid review H3).
+    wait_until(
+        "the witness alarm on the fenced node",
+        Duration::from_secs(10),
+        || async {
+            witness_alarms(&api, &a)
+                .await
+                .filter(|(open, _)| *open == 1)
+        },
+    )
+    .await;
+    measured(format!(
+        "arbiter lost: witness alarm open on the primary {} ms after the arbiter stopped",
+        t_lost.elapsed().as_millis()
+    ));
+    let alarm = match api.get(&a, "/api/v1/alarms?limit=500").await {
+        Some((200, Value::Array(all))) => all
+            .into_iter()
+            .find(|x| x["source_key"] == "ha:witness")
+            .unwrap(),
+        other => panic!("alarm list: {other:?}"),
+    };
+    assert_eq!(alarm["severity"], "critical");
+    assert!(
+        alarm["message"].as_str().unwrap().contains("node-a"),
+        "{alarm}"
+    );
     sleep(Duration::from_secs(3)).await;
     let sb = api.status(&b).await.unwrap();
     assert_eq!(role_of(&sb), "standby", "no arbiter, no takeover: {sb}");
@@ -1209,6 +1255,12 @@ async fn a_partition_never_produces_two_primaries_with_an_arbiter() {
     let arbiter = start_arbiter(wport, state.clone()).await;
     let back = wait_role(&api, &a, "primary", Duration::from_secs(40)).await;
     assert_eq!(back["epoch"], pa["epoch"], "the same term resumes");
+    wait_until(
+        "the witness alarm cleared",
+        Duration::from_secs(10),
+        || async { witness_alarms(&api, &a).await.filter(|c| *c == (0, 1)) },
+    )
+    .await;
     wait_streaming(&api, &b).await;
 
     // 3. The primary dies for real: once its lease ran out the standby takes over.
