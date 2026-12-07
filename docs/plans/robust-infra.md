@@ -52,12 +52,27 @@ branch `feat/robust-infra`). This file lists what the Enterprise add-on changes 
 ## Open
 
 - **Licence in containers and pods (S6).** Decided 2026-12-07: installation-bound licences, chosen
-  when the licence is issued; hardware binding stays the default.
-  - Needed in this repo: an installation id in the database, the activation request carrying it, the
-    worker (`worker/`) signing `binding: installation`, and verification of the new fields. Old
-    licences must keep verifying unchanged.
-  - Not started: it changes the activation worker and the offline signer too, and should be its own
-    reviewed change.
+  when the licence is issued; hardware binding stays the default. **Built on
+  `feat/robust-infra-licence`, worker not deployed.**
+  - Installation id: a random UUID in `enterprise_installation` (`licensing/installation.rs`), created
+    on first use. The table replicates, so a pair shares one id; the active node re-logs the row at
+    every start (`runtime.rs`) and on promotion (`ha/node.rs`) so a pair that predates the table converges on its id.
+  - Requests carry `installation_id` and list `installation_binding`. The worker records the binding
+    per key (`license_binding_modes`, migration 0002, `POST /admin/binding`) and signs
+    `binding: "installation"` + `installation_id` after every other field, only for such a client
+    (older clients are refused with `installation_binding_unsupported`). The bound device of such a key
+    is `installation:<id>`. The test signer (`examples/sign_activation.rs --installation-id`) does the
+    same.
+  - Verification: no binding field or `hardware` = the fingerprint check, unchanged; `installation` =
+    the signed id must equal the database's id; anything else never verifies. Both fields are signed.
+    Tests cover old-format fixtures, both bindings, mismatch and tampering, plus a worker vector
+    shared by both suites.
+  - DR: a restored backup keeps the id and the licence. A fresh database gets a new id and needs a
+    rebind plus reactivation. `--reset-installation-id` exists for copies made for test systems. See
+    `docs/enterprise/licensing.md`.
+  - Left: apply migration 0002 to `voltrus-licenses` and deploy the worker, add binding to the admin
+    and console issuing flows (today only the `/admin/binding` API), and run a test with a pod moved to
+    another node in the lab.
 - **`compliance_hooks` test.** It fails with Core v0.55 (`password_change_required` 403 where the test
   expects 428). It fails the same way on `master` with Core `main`, so it is a Core v0.54 → v0.55
   change, not this branch.

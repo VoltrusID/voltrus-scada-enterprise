@@ -1,7 +1,9 @@
 # Licensing
 
 Voltrus Core needs no licence and never phones home. A licence key unlocks the
-Integrator or Enterprise add-on features of the official binary on **one machine**.
+Integrator or Enterprise add-on features of the official binary on **one machine**,
+or, for a key issued with [installation binding](#installation-bound-licences-containers-and-kubernetes),
+on **one installation** (its database), which is what containers and Kubernetes need.
 An Enterprise licence also covers that machine's partner in a
 [hot standby pair](#one-licence-for-a-hot-standby-pair): activate it once, on one of
 the two. A missing, expired or invalid licence never limits Core: the server keeps
@@ -11,6 +13,7 @@ Contents: [What a key unlocks](#what-a-key-unlocks) · [How it works](#how-it-wo
 [Activate in the web UI](#activate-in-the-web-ui) · [Activate from the command line](#activate-from-the-command-line) ·
 [Offline (air-gapped) activation](#offline-air-gapped-activation) · [Check the status](#check-the-status) ·
 [One licence for a hot standby pair](#one-licence-for-a-hot-standby-pair) ·
+[Installation-bound licences](#installation-bound-licences-containers-and-kubernetes) ·
 [Monthly keys, renewal and grace](#monthly-keys-renewal-and-grace) · [Moving to another machine](#moving-to-another-machine) ·
 [What happens when the licence is not valid](#what-happens-when-the-licence-is-not-valid) · [Troubleshooting](#troubleshooting) ·
 [For developers](#for-developers-testing-without-a-production-key)
@@ -52,6 +55,12 @@ keep the logo-only white-label they were sold with.
    grace, and the fingerprint. The fingerprint check is fuzzy: 3 of the 5
    components must still match, so replacing a disk or a network card, or renaming
    the host, keeps the licence; moving to a new machine does not.
+
+This is **hardware binding**, the default. A key can instead be issued with
+**installation binding**: steps 1 to 5 are the same, but the activation file is
+signed for the installation id kept in the database instead of the fingerprint, and
+the fingerprint is not checked. See
+[Installation-bound licences](#installation-bound-licences-containers-and-kubernetes).
 
 The licence lives in the server's database (`db_path` in `config.yaml`), not in a
 file you need to keep. A backup restored on the same machine restores it too.
@@ -123,7 +132,11 @@ sudo systemctl restart voltrus
 ```
 
 `--generate-request` must run **on the machine that will be licensed** (it reads that
-machine's fingerprint). `https://activate.voltrus.id` itself is the API, not a page;
+machine's fingerprint). Give it the `config.yaml` of the installation as well
+(`voltrus --generate-request VLT-XXXX-XXXX /etc/voltrus/config.yaml`): the request then
+carries the installation id, which a key issued with installation binding needs.
+Without a CONFIG argument it reads `config.yaml` from the current directory when there
+is one. `https://activate.voltrus.id` itself is the API, not a page;
 upload at `voltrus.id/activate`.
 
 ## Check the status
@@ -155,7 +168,7 @@ voltrus --license-status /etc/voltrus/config.yaml
 | `Unactivated` | No licence stored | off |
 | `Expired` | Monthly key past expiry + 7 days | off |
 | `InvalidSignature` | The stored file does not verify (tampered, or signed with a retired key) | off |
-| `InvalidFingerprint` | Fewer than 3 of 5 fingerprint components match: the database moved to another machine | off |
+| `InvalidFingerprint` | Fewer than 3 of 5 fingerprint components match: the database moved to another machine. For an installation-bound licence: the installation id differs (`"score": 0, "required": 1`, message "Installation id mismatch") | off |
 | `Corrupted` | The licence row cannot be read | off |
 
 ## One licence for a hot standby pair
@@ -225,6 +238,85 @@ the same way in both directions.
   and has not received one never promotes; `GET /api/v1/ha/status` says so in
   `promotion_blocked`.
 
+## Installation-bound licences (containers and Kubernetes)
+
+In a container or a Kubernetes pod the hardware fingerprint is not stable. The host
+name of a Deployment pod, the MAC address of the pod's interface, and the CPU and disk
+of the node all change when the pod is rescheduled to other hardware, and Alpine
+images have no `/etc/machine-id`. A hardware-bound licence is then refused
+(`InvalidFingerprint`). For these installations a key is issued with **installation
+binding**: it is bound to the installation's database, not to the hardware.
+
+* **Choose it when you buy or are issued the key.** Tell sales or support that the
+  key is for containers or Kubernetes. Voltrus records the binding for the key before
+  its first activation. A key that is already active on hardware is switched only
+  after its device is released (console) or transferred (support). Hardware binding
+  stays the default for every other key.
+* **The installation id** is a random id (a UUID) that the server creates once and
+  stores in its database (table `enterprise_installation`). It survives restarts,
+  image upgrades and pod moves for as long as the data volume does. Show it with
+  `voltrus --installation-id /etc/voltrus/config.yaml` or
+  `GET /api/license/installation` (admin).
+* **Activation is unchanged**: web UI, `--online-activate` or the offline request
+  file, as above. The request carries the installation id, and the activation server
+  signs the file for it (`"binding": "installation"`, `"installation_id"`). Each
+  later check compares that signed id with the database's id; the fingerprint is not
+  used.
+* **Version.** It needs a Voltrus build with installation binding (the request then
+  lists `installation_binding`). An older build is refused for such a key with
+  `This licence is bound to an installation. Update Voltrus SCADA Enterprise ...`
+  (code `installation_binding_unsupported`) instead of being bound to its hardware.
+  A request written without the database (`--generate-request` without a config)
+  is refused the same way.
+* **Existing licences do not change.** Activation files issued before installation
+  binding existed, and every hardware-bound file, carry no binding field and are
+  checked by the fingerprint exactly as before.
+
+### Containers and Kubernetes
+
+Keep the database on a persistent volume: the installation id, and the licence with
+it, belong to that volume.
+
+* **Docker / Compose**: the Core image keeps its config and database in `/data`
+  (`/data/config.yaml`, `/data/voltrus.db`); mount a named volume or a bind mount
+  there. Recreating the container with the same volume keeps the licence. A new
+  volume is a new installation. The CLI runs inside the container, for example
+  `docker exec <container> voltrus --installation-id /data/config.yaml`.
+* **Kubernetes**: run Voltrus as a StatefulSet with a PersistentVolumeClaim (the Core
+  Helm chart does, `core/deploy/helm/voltrus-scada`). A pod that is rescheduled to
+  another node reattaches its claim and keeps the licence. A Deployment with an
+  `emptyDir` gets a new installation on every pod start and loses the licence.
+* **Hot standby pair**: the installation id replicates, so both nodes of a
+  [pair](#one-licence-for-a-hot-standby-pair) share one id (the standby takes the
+  primary's on its first sync, and a node re-sends it when it starts as the active
+  node or takes over). One installation-bound licence covers the pair. Activate it on
+  the active node, as for a hardware-bound key. The partner runs with the licence it
+  receives over the pair link. Because the id is shared, the same key can also be
+  activated on the partner (it binds to the same installation, so it uses no second
+  activation), which lets that node renew the licence itself after a failover.
+
+### Disaster recovery and reactivation
+
+* **Restore from a backup** (same site, new hardware, new cluster, new volume filled
+  from the backup): the restored database has the same installation id, so the
+  licence keeps working. Nothing to reactivate.
+* **Database lost, fresh installation**: the new database has a new installation id,
+  and the stored licence (if any) shows `InvalidFingerprint` "Installation id
+  mismatch". Activating the key again is refused with "License already bound to a
+  different device" because the key is still bound to the old id. Ask support (Polar
+  keys) to move the binding, or release the old device on
+  [console.voltrus.id/licenses](https://console.voltrus.id/licenses) (`VLT-` keys).
+  Then activate as usual (online, or with a new request file). The new activation file
+  is signed for the new id.
+* **A copy of a production database for a test system**: the copy carries the
+  installation id and so the licence. Give the copy its own id with
+  `voltrus --reset-installation-id <config of the copy>` (it prints the new id). The
+  copy then runs as Community until it gets its own licence. Never run this on the
+  production installation: its licence would stop verifying until reactivated.
+
+The copy risk is accepted with this binding: a copy of the whole database carries the
+licence. Monthly and yearly keys limit it to their term.
+
 ## Monthly keys, renewal and grace
 
 * **Lifetime keys** have no expiry.
@@ -244,6 +336,9 @@ the same way in both directions.
   once a day while it is near its end.
 
 ## Moving to another machine
+
+(For an installation-bound key, moving the database to other hardware keeps the
+licence; see [Disaster recovery](#disaster-recovery-and-reactivation).)
 
 A key is bound to one machine. Activating it on a second machine is refused with
 "License already bound to a different device. Contact support to transfer." Email
@@ -276,6 +371,9 @@ once. A change made with the CLI applies at the next start.
 | `Activation failed: License key not found` (or `... not found in Polar.sh`), `License is not active`, `License has been revoked`, `License is expired` | The key is mistyped, refunded, disabled, or its subscription ended. Check it at console.voltrus.id or with support. |
 | `Activation failed: Polar.sh validation failed: ...` | The licence store could not be reached from the activation server; try again later. |
 | `Activation failed: License already bound to a different device...` | The key is active on another machine; see [Moving](#moving-to-another-machine). Reinstalling the OS on the same hardware can change the machine id; support can rebind. |
+| `Activation failed: This licence is bound to an installation...` | The key was issued with installation binding and this build is too old, or the request had no installation id (`--generate-request` without the installation's config). Update, or pass the config. |
+| `This activation file was issued for a different installation (installation id ...)` | The request was made on another installation (another database). Make the request on this installation (it prints its id with `--installation-id`). |
+| Status `InvalidFingerprint`, message `Installation id mismatch` | The database is not the one the licence was issued for (new volume, fresh install, or `--reset-installation-id`). Restore the original database, or reactivate as in [Disaster recovery](#disaster-recovery-and-reactivation). |
 | `This activation file was issued for a different machine.` | The request file was generated on another machine, or the fingerprint changed between request and import. Generate the request on this machine and import the file it produces. |
 | `Invalid activation signature` / `Invalid activation file: bad magic header` | The file is damaged (edited, truncated, or saved as text). Download it again; transfer it as a binary file. |
 | `This licence has expired...` on import | The monthly period ended more than 7 days ago. Renew the subscription, then activate again. |
@@ -302,6 +400,12 @@ repository can sign one, by design.
   pair grace period from `VOLTRUS_TEST_PAIR_GRACE_SECS`. The pair licensing test
   (`one_licence_covers_the_pair` in `enterprise/tests/ha_pair.rs`) runs three
   "machines" that way. None of this exists in a release build.
+* `cargo run --example sign_activation -- --key FILE --tier enterprise
+  --installation-id <ID> --out activation.bin` signs an installation-bound test file
+  (with a test key; the official binary does not accept it).
+  `installation_bound_*` and `the_binding_cannot_be_switched_or_moved` in
+  `activation.rs`, and `worker/license-activate/test/installation.test.ts`, share a
+  worker-issued installation-bound vector.
 * `VOLTRUS_ACTIVATION_URL` points online activation and renewal at another activation
   server (e.g. `wrangler dev` of `worker/license-activate`); its files only verify if
   it signs with a production key.

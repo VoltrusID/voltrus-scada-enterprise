@@ -142,7 +142,9 @@ first start: it follows a primary, otherwise it takes the active role (lower
 ## What replicates
 
 Everything in the database except the machine-bound licence activation and the
-HA bookkeeping tables: devices, tags, alarms and their history, screens, flows,
+HA bookkeeping tables (the installation id, `enterprise_installation`, does replicate,
+so a pair shares one; see
+[licensing.md › Installation-bound licences](licensing.md#installation-bound-licences-containers-and-kubernetes)): devices, tags, alarms and their history, screens, flows,
 users and settings, audit and security logs, telemetry and the tables the
 historian adds later. Tables created by a later migration are picked up
 automatically (a check every 60 s installs the capture triggers).
@@ -222,6 +224,10 @@ witness runs on a third machine.
   partner `standby`. The `voltrus` Service selects `role=active`.
 - **Moving browsers.** A node that stops being active asks its browsers to reconnect (WebSocket close
   1012), so they move to the new active node.
+- **Licence.** The hardware fingerprint of a pod changes when it moves to another node, so use a key
+  issued with installation binding: it is bound to the installation id in the database on the pod's
+  volume, which both pods of the pair share. See
+  [licensing.md › Installation-bound licences](licensing.md#installation-bound-licences-containers-and-kubernetes).
 - **Upgrades** restart the standby, switch over, then restart the other node: `upgrade-pair.sh`, or
   the chart's hook Job under Helm and Argo CD.
 - **Measured** (lab): 1 failed probe in about 220 during an upgrade, with a 0.3 s switchover. See
