@@ -36,9 +36,11 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-/// Tables that are never replicated: the replication bookkeeping itself and
-/// the machine-bound licence activation (each node holds its own).
-const NODE_LOCAL_TABLES: &[&str] = &["license_activation"];
+/// Tables that are never replicated: the replication bookkeeping itself, the
+/// machine-bound licence activation (each node holds its own), and the core's
+/// schema ledger, which describes each node's own database file (a standby
+/// upgraded first records a newer binary and its migrations before its primary).
+const NODE_LOCAL_TABLES: &[&str] = &["license_activation", "schema_migrations", "schema_versions"];
 
 /// Whether a table's rows replicate.
 pub fn is_replicated(name: &str) -> bool {
@@ -1122,6 +1124,22 @@ pub fn finish_full_sync(conn: &mut Connection, epoch: u64, snapshot_seq: u64) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn node_local_tables_are_not_replicated() {
+        for t in [
+            "license_activation",
+            "schema_migrations",
+            "schema_versions",
+            "ha_state",
+            "sqlite_sequence",
+        ] {
+            assert!(!is_replicated(t), "{t} must stay node-local");
+        }
+        for t in ["users", "data_sources", "history"] {
+            assert!(is_replicated(t), "{t} replicates");
+        }
+    }
 
     fn open(path: &std::path::Path) -> Connection {
         let conn = Connection::open(path).unwrap();

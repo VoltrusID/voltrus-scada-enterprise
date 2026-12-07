@@ -13,6 +13,7 @@
 
 mod boot;
 pub mod ha_api;
+pub mod kube;
 pub mod link;
 mod node;
 mod session;

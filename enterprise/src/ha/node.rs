@@ -230,6 +230,9 @@ impl Node {
 
     /// Spawn the listener, the connector and the monitor.
     pub fn start(self: &Arc<Self>) {
+        // The role the node starts with (decided at boot) labels its pod; later
+        // changes go through go_active / go_passive.
+        super::kube::label_role(voltrus::node_role::is_active());
         tokio::spawn(self.clone().run_listener());
         tokio::spawn(self.clone().run_connector());
         tokio::spawn(self.clone().run_monitor());
@@ -565,6 +568,11 @@ impl Node {
     /// the standby is configured to read.
     async fn go_passive(&self) {
         voltrus::node_role::set(false, self.cfg.standby_polling);
+        // Browsers on this node are read-only from now on: ask them to reconnect,
+        // through the load balancer, to the node that takes over; and move this
+        // pod out of the chart's `voltrus` Service.
+        voltrus::lifecycle::request_reconnect("this node is no longer the active node");
+        super::kube::label_role(false);
         if !self.cfg.standby_polling {
             self.pollers.release_all().await;
         }
@@ -574,6 +582,7 @@ impl Node {
     /// Start acting: device owner services on.
     async fn go_active(self: &Arc<Self>) {
         voltrus::node_role::set(true, false);
+        super::kube::label_role(true);
         let running: HashSet<String> = lock(&self.dynamic).peer_running.iter().cloned().collect();
         match self.pollers.start_configured(&running).await {
             Ok(n) => tracing::info!("HA: started {n} device poller(s)"),
