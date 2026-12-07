@@ -40,12 +40,12 @@ branch `feat/robust-infra`). This file lists what the Enterprise add-on changes 
 - **H3 done:** the node that consults the witness raises a critical `event` alarm, source
   `ha:witness`, through Core's alarm table, WebSocket and notification rules when the witness stops
   answering, and resolves it when it answers again (`ha/alarm.rs`, `node.rs` `run_witness_alarm`).
-  `a_partition_never_produces_two_primaries_with_an_arbiter` checks raise and clear: alarm open 595 ms
-  after the arbiter stopped (1 run). Not handled: a stale alarm that a demoted node left open stays
+  `a_partition_never_produces_two_primaries_with_an_arbiter` checks raise and clear: alarm open 595 and
+  729 ms after the arbiter stopped (2 runs). Not handled: a stale alarm that a demoted node left open stays
   open on the new active node until that node's own witness state changes.
 - **H2 recommendation 3 done:** the isolated-primary test now runs a fake Modbus device that records
-  which node process sent each write. Two runs: old primary 6 writes (last 480 / 473 ms after the
-  cut), standby 5 (first 1060 / 1088 ms), none of the old primary after the standby's first, one
+  which node process sent each write. Three runs: old primary 6 writes (last 480 / 473 / 474 ms
+  after the cut), standby 5 (first 1060 / 1088 / 1485 ms), none of the old primary after the standby's first, one
   change of writer. The command queue writes at most once per device per 500 ms, which bounds the
   resolution.
 

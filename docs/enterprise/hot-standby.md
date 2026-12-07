@@ -264,12 +264,12 @@ witness runs on a third machine.
   measured 86 of 201 samples with both nodes active before the fix and 0 of 128 after (the isolated
   primary stopped 740 ms after the cut, the standby was active at 1017 ms).
   The same test runs a fake Modbus device that both nodes are told to write to (a tag write to each
-  node every 25 ms) and records which node process sent each write. In two runs (2026-12-08) the
-  device saw 6 writes from the isolated primary, the last 480 / 473 ms after the cut, and 5 from the
-  standby, the first 1060 / 1088 ms after the cut: no write of the old primary after the standby's
-  first, one change of writer. The command queue sends at most one command per device every 500 ms,
+  node every 25 ms) and records which node process sent each write. In three runs (2026-12-08) the
+  device saw 6 writes from the isolated primary, the last 480 / 473 / 474 ms after the cut, and 5 from
+  the standby, the first 1060 / 1088 / 1485 ms after the cut: no write of the old primary after the
+  standby's first, one change of writer. The command queue sends at most one command per device every 500 ms,
   so the device sees about two writes a second whatever the request rate, and the gap between the
-  last write of one node and the first of the other (580 and 615 ms) is only known to that 500 ms step.
+  last write of one node and the first of the other (580 to 1011 ms) is only known to that 500 ms step.
 
 ## Operations
 
@@ -306,8 +306,8 @@ the numbers print as `MEASURED` lines. Ranges are over runs on the same machine.
 | Controlled switchover, asked on the primary / on the standby | 328 to 440 ms / 308 ms, 500 rows written just before it all present, no full sync afterwards |
 | Samples with both nodes reporting active at once, over every phase of the tests | 0 of 111 (lifecycle), 0 of 228 (partition with an arbiter) |
 | Partition of the node link, both nodes reaching the arbiter, 5 s | standby stays standby, `promotion_blocked` names the lease, no new epoch |
-| Primary cut off by a black hole (lease 1 s, `timeout_ms` 3000), writes seen by a fake device | old primary's last write 473 to 480 ms after the cut, the standby's first 1060 to 1088 ms; no overlap (2 runs) |
-| Arbiter stopped, `ha:witness` alarm open on the primary | 595 ms (1 run) |
+| Primary cut off by a black hole (lease 1 s, `timeout_ms` 3000), writes seen by a fake device | old primary's last write 473 to 480 ms after the cut, the standby's first 1060 to 1485 ms; no overlap (3 runs) |
+| Arbiter stopped, `ha:witness` alarm open on the primary | 595 and 729 ms (2 runs) |
 
 The data-loss window is the replication lag at the moment of the crash, so it grows with
 `sync_interval_ms` and with the write rate, and shrinks to zero when the standby is idle
