@@ -27,9 +27,12 @@ machines and watched in the web client's banner and `GET /api/v1/ha/status`.
    a licence of its own joins only as the standby).
 5. Start the primary, then the standby. The standby takes a full copy, then
    streams, and with the first heartbeat it runs with the primary's licence.
-6. Optional, recommended: a witness on a third machine,
+6. A witness on a third machine,
    `VOLTRUS_HA_SECRET=<secret> voltrus --ha-witness --bind 0.0.0.0:7902`, and
    `witness: {kind: arbiter, address: <third machine>:7902}` on both nodes.
+   Required when any tag is writable: without an arbiter such a pair refuses to
+   start (see [Choosing the witness](#choosing-the-witness-review-2026-12-07-grid-telecontrol)).
+   Recommended for read-only pairs.
 7. Point users at the active node. The pair has no shared IP of its own: use a
    load balancer, keepalived or a DNS name with a health check on
    `GET /api/v1/ha/active` (no sign-in; `200 {"active":true}` on the active
@@ -128,6 +131,7 @@ ha:
     kind: arbiter          # arbiter | tcp | http
     address: 10.0.0.3:7902
     timeout_ms: 1500
+  allow_writes_without_arbiter: false   # true: start with writable tags and no arbiter (not recommended)
 ```
 
 After the first start the role is recorded in the database (`ha_node`) and the
@@ -230,7 +234,17 @@ witness runs on a third machine.
   partition both poll and **both write to devices** (two masters on one breaker). The epochs pick a
   winner when the link heals and the loser's changes are discarded by a full sync. A node started this
   way logs a warning. Any site that writes to devices (setpoints, switching, DNP3, IEC 104 commands)
-  should run `kind: arbiter`; the Kubernetes chart (`mode: pair`) does by default.
+  must run `kind: arbiter`; the Kubernetes chart (`mode: pair`) does by default.
+* **A pair with writable tags and no arbiter refuses to start.** At start, with HA enabled and a
+  witness that is not `kind: arbiter` (none, `tcp` or `http`), the node counts the tags whose write
+  policy says `writable` (`data_sources.writable`). Every device write of the core goes through that
+  policy, so a pair without writable tags cannot command a device and starts as before. With one or more, the node stops with an error that names the first tags:
+  `hot standby refuses to start: 2 tag(s) are writable (breaker_cmd, sp) and the pair runs with no
+  witness. ...`. Fix it by configuring an arbiter on both nodes, or by making the tags read-only. To run
+  anyway, accepting two writers during a partition, set `ha.allow_writes_without_arbiter: true` on
+  both nodes (or the environment variable `VOLTRUS_HA_ALLOW_WRITES_WITHOUT_ARBITER=1`); the node then
+  logs a warning at every start. The check runs at start only: a tag made writable while the pair runs
+  is caught at the next restart.
 * `tcp` and `http` witnesses protect an isolated node, not a broken link between two healthy nodes.
 * **The arbiter is a single point of control loss, by design.** If the active node cannot renew its
   lease it stops acting (fenced), and the standby cannot take over without the arbiter either: no

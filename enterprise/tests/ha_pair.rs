@@ -54,6 +54,8 @@ struct Node {
     witness_timeout_ms: u64,
     ha_enabled: bool,
     extra_yaml: String,
+    /// Extra lines of the `ha:` section (indented by two spaces).
+    ha_extra: String,
     /// Extra environment of the process (the pair licensing test sets the machine
     /// and the real licence check).
     env: Vec<(&'static str, String)>,
@@ -75,6 +77,7 @@ impl Node {
             witness_timeout_ms: 1000,
             ha_enabled: true,
             extra_yaml: String::new(),
+            ha_extra: String::new(),
             env: Vec::new(),
             child: None,
         }
@@ -100,6 +103,7 @@ impl Node {
                 "ha:\n  enabled: true\n  role: {}\n  node_id: {}\n  bind_address: \"127.0.0.1:{}\"\n  peer_address: \"{}\"\n  heartbeat_interval_ms: 200\n  failover_after_missed: 5\n  sync_interval_ms: 50\n  shared_secret: \"{SECRET}\"\n",
                 self.role, self.name, self.ha, self.peer
             ));
+            y.push_str(&self.ha_extra);
             if let Some(w) = &self.witness {
                 y.push_str(&format!(
                     "  witness:\n    kind: arbiter\n    address: \"{w}\"\n    timeout_ms: {}\n",
@@ -1375,6 +1379,58 @@ async fn a_node_with_ha_disabled_behaves_as_before() {
         .map(|(s, v, _)| (s, v))
         .unwrap();
     assert_eq!(s, 400, "no HA, nothing to switch: {v}");
+}
+
+/// Grid review H1: a pair without an arbiter witness and with writable tags
+/// refuses to start, unless `ha.allow_writes_without_arbiter: true` says the
+/// operator accepts that a broken link lets both nodes write. (Pairs with
+/// read-only tags start without an arbiter: every other test here does.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pair_with_writable_tags_needs_an_arbiter_or_the_opt_out() {
+    let _serial = SERIAL.lock().await;
+    let root = tempfile::tempdir().unwrap();
+    let mut n = Node::new(root.path(), "node-a", "primary", "127.0.0.1:1".into());
+    seed_admin(&n.db()).await;
+    exec(
+        &n.db(),
+        "INSERT INTO data_sources (key, name, min_val, max_val, warn_val, crit_val, base_val, source_type, writable)
+         VALUES ('pv', 'pv', 0, 1, 0, 0, 0, 'modbus', 0),
+                ('breaker_cmd', 'breaker_cmd', 0, 1, 0, 0, 0, 'modbus', 1);",
+    );
+
+    n.start();
+    let mut child = n.child.take().unwrap();
+    let t = Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break s;
+        }
+        assert!(
+            t.elapsed() < Duration::from_secs(30),
+            "the node did not stop"
+        );
+        sleep(Duration::from_millis(100)).await;
+    };
+    assert!(!status.success(), "it must not start");
+    let log = std::fs::read_to_string(n.dir.join("node.log")).unwrap();
+    assert!(
+        log.contains("hot standby refuses to start: 1 tag(s) are writable (breaker_cmd)"),
+        "{log}"
+    );
+    assert!(
+        log.contains("ha.allow_writes_without_arbiter: true"),
+        "{log}"
+    );
+
+    n.ha_extra = "  allow_writes_without_arbiter: true\n".into();
+    n.start();
+    assert_eq!(wait_up(&n).await, None, "it starts as the active node");
+    let log = std::fs::read_to_string(n.dir.join("node.log")).unwrap();
+    assert!(
+        log.contains("starting because ha.allow_writes_without_arbiter is set"),
+        "{log}"
+    );
+    n.kill();
 }
 
 // ───────────────────────── one licence for the pair ─────────────────────────

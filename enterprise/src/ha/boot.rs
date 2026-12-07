@@ -32,6 +32,100 @@ use crate::licensing::pair;
 /// controls, and the machine-bound licence activation.
 const PASSIVE_WRITE_EXEMPTIONS: &[&str] = &["/api/v1/auth/", "/api/v1/ha/", "/api/license/"];
 
+/// The opt-out of the H1 check (grid review): `ha.allow_writes_without_arbiter: true`
+/// in the config file starts a pair without an arbiter witness although it has
+/// writable tags.
+pub const ALLOW_WRITES_WITHOUT_ARBITER_KEY: &str = "allow_writes_without_arbiter";
+
+/// The same opt-out as an environment variable (`1`, `true` or `yes`), for
+/// deployments that set the node up through its environment (containers).
+pub const ALLOW_WRITES_WITHOUT_ARBITER_ENV: &str = "VOLTRUS_HA_ALLOW_WRITES_WITHOUT_ARBITER";
+
+/// The tags a write can go out through: every device write path of the core (the
+/// command queue for Modbus, S7, OPC UA, EtherNet/IP, MQTT, DNP3 and BACnet, and the
+/// direct Voltrus PLC write) requires the tag's write policy to say `writable`.
+/// Returns how many there are and the keys of the first few.
+fn writable_tags(c: &rusqlite::Connection) -> rusqlite::Result<(i64, Vec<String>)> {
+    let count = c.query_row(
+        "SELECT COUNT(*) FROM data_sources WHERE writable != 0",
+        [],
+        |r| r.get(0),
+    )?;
+    let mut stmt =
+        c.prepare("SELECT key FROM data_sources WHERE writable != 0 ORDER BY id LIMIT 5")?;
+    let keys = stmt
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    Ok((count, keys))
+}
+
+/// `ha.allow_writes_without_arbiter` from the config file text. The core's `ha:`
+/// section has no field for it (the core ignores keys it does not know), so the
+/// add-on reads it from the file itself.
+fn allowed_in_config(yaml: &str) -> bool {
+    serde_yaml_neo::from_str::<serde_yaml_neo::Value>(yaml)
+        .ok()
+        .and_then(|v| {
+            v.get("ha")?
+                .get(ALLOW_WRITES_WITHOUT_ARBITER_KEY)?
+                .as_bool()
+        })
+        .unwrap_or(false)
+}
+
+/// Whether the operator opted out, in the config file or the environment. The
+/// config file is the one the core server loaded: its first argument, or
+/// `config.yaml` (as in the core's `main`).
+fn allowed_by_operator() -> bool {
+    let env = std::env::var(ALLOW_WRITES_WITHOUT_ARBITER_ENV)
+        .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+    let path = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| "config.yaml".to_string());
+    env || std::fs::read_to_string(path).is_ok_and(|y| allowed_in_config(&y))
+}
+
+/// Without an arbiter witness a broken pair link makes both nodes active, and both
+/// write to the devices until the link heals (hot-standby.md, Choosing the witness).
+/// A pair that can write to devices must therefore run an arbiter, or say
+/// explicitly that it accepts the risk.
+fn check_writes_need_arbiter(
+    witness_kind: Option<&str>,
+    writable: (i64, &[String]),
+    allowed: bool,
+) -> Result<()> {
+    let (count, keys) = writable;
+    if witness_kind == Some("arbiter") || count == 0 {
+        return Ok(());
+    }
+    let witness = match witness_kind {
+        Some(k) => format!("a {k} witness"),
+        None => "no witness".to_string(),
+    };
+    if allowed {
+        tracing::warn!(
+            "HA: {count} writable tag(s) with {witness}; starting because \
+             ha.{ALLOW_WRITES_WITHOUT_ARBITER_KEY} is set. A broken pair link lets both nodes \
+             write to the devices."
+        );
+        return Ok(());
+    }
+    let more = if count > keys.len() as i64 {
+        format!(" and {} more", count - keys.len() as i64)
+    } else {
+        String::new()
+    };
+    bail!(
+        "hot standby refuses to start: {count} tag(s) are writable ({}{more}) and the pair runs \
+         with {witness}. Without an arbiter, a broken link between the two nodes makes both \
+         active and both write to the devices until the link heals. Configure \
+         ha.witness.kind: arbiter on both nodes (docs/enterprise/hot-standby.md, Choosing the \
+         witness), make the tags read-only, or set ha.{ALLOW_WRITES_WITHOUT_ARBITER_KEY}: true \
+         (or {ALLOW_WRITES_WITHOUT_ARBITER_ENV}=1) to start anyway.",
+        keys.join(", ")
+    )
+}
+
 pub(super) struct BootInfo {
     pub settings: HaSettings,
     pub security: LinkSecurity,
@@ -136,6 +230,12 @@ pub async fn resolve_node_role(
     }
 
     let settings = HaSettings::from_config(&config.ha).context("invalid ha configuration")?;
+    let writable = storage.with_conn(|c| Ok(writable_tags(c)?)).await?;
+    check_writes_need_arbiter(
+        settings.witness.as_ref().map(|w| w.kind.as_str()),
+        (writable.0, &writable.1),
+        allowed_by_operator(),
+    )?;
     let security = LinkSecurity::new(
         &settings.node_id,
         &settings.secret,
@@ -312,4 +412,71 @@ async fn is_standby(config: &AppConfig, storage: &Storage) -> Result<bool> {
         Some(r) => r.role == StoredRole::Standby,
         None => config.ha.role == "standby",
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn keys(n: usize) -> Vec<String> {
+        (1..=n).map(|i| format!("tag{i}")).collect()
+    }
+
+    #[test]
+    fn read_only_pairs_start_with_any_witness() {
+        for kind in [None, Some("tcp"), Some("http"), Some("arbiter")] {
+            assert!(check_writes_need_arbiter(kind, (0, &[]), false).is_ok());
+        }
+    }
+
+    #[test]
+    fn writable_tags_need_an_arbiter_or_the_opt_out() {
+        let k = keys(5);
+        assert!(check_writes_need_arbiter(Some("arbiter"), (7, &k), false).is_ok());
+        for kind in [None, Some("tcp"), Some("http")] {
+            let e = check_writes_need_arbiter(kind, (7, &k), false)
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains("7 tag(s) are writable"), "{e}");
+            assert!(e.contains("tag1, tag2, tag3, tag4, tag5 and 2 more"), "{e}");
+            assert!(e.contains("ha.witness.kind: arbiter"), "{e}");
+            assert!(e.contains("ha.allow_writes_without_arbiter: true"), "{e}");
+            assert!(e.contains(ALLOW_WRITES_WITHOUT_ARBITER_ENV), "{e}");
+            assert!(!e.contains("  "), "one line, no runs of spaces: {e}");
+            assert!(check_writes_need_arbiter(kind, (7, &k), true).is_ok());
+        }
+    }
+
+    #[test]
+    fn the_opt_out_is_read_from_the_ha_section() {
+        assert!(allowed_in_config(
+            "server_port: 1\nha:\n  enabled: true\n  allow_writes_without_arbiter: true\n"
+        ));
+        assert!(!allowed_in_config(
+            "ha:\n  enabled: true\n  allow_writes_without_arbiter: false\n"
+        ));
+        assert!(!allowed_in_config("ha:\n  enabled: true\n"));
+        assert!(!allowed_in_config("allow_writes_without_arbiter: true\n"));
+        assert!(!allowed_in_config(": not yaml ["));
+    }
+
+    #[tokio::test]
+    async fn only_tags_whose_write_policy_says_writable_count() {
+        let storage = Storage::new_in_memory().unwrap();
+        storage
+            .with_conn(|c| {
+                c.execute_batch(
+                    "INSERT INTO data_sources (key, name, min_val, max_val, warn_val, crit_val, base_val, source_type, writable)
+                     VALUES ('pv', 'pv', 0, 1, 0, 0, 0, 'modbus', 0),
+                            ('sp', 'sp', 0, 1, 0, 0, 0, 'modbus', 1),
+                            ('breaker', 'breaker', 0, 1, 0, 0, 0, 'dnp3', 1);",
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let (count, keys) = storage.with_conn(|c| Ok(writable_tags(c)?)).await.unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(keys, vec!["sp".to_string(), "breaker".to_string()]);
+    }
 }
