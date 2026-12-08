@@ -2,30 +2,39 @@ use base64::Engine;
 use voltrus::license::LicenseStatus;
 use voltrus::storage::Storage;
 
-use super::{online, request, verification};
+use super::{installation, online, request, verification};
 
 pub const HELP: &str = "\
 LICENCE:
     voltrus --license-status [CONFIG]  Print licence status as JSON
-    voltrus --generate-request <KEY> [--site <NAME>]
+    voltrus --generate-request <KEY> [CONFIG] [--site <NAME>]
                                        Write license-request.bin for offline activation
     voltrus --import-activation <FILE> [CONFIG]
                                        Import a signed license-activation.bin
     voltrus --online-activate <KEY> [CONFIG] [--site <NAME>]
                                        Activate directly via the internet
+    voltrus --installation-id [CONFIG] Print this installation's id
+    voltrus --reset-installation-id [CONFIG]
+                                       Give a copied database its own installation id
 
     --site names the site a per-site key is issued for. It only applies to a key
     that has no site yet; rename a site later on the console.
+
+    A key issued with installation binding (containers, Kubernetes) is bound to
+    the installation id stored in the database, not to the hardware. Requests
+    carry the id, so --generate-request needs the CONFIG of the installation.
 ";
 
 /// Handle the licence subcommands. Returns true when one was handled.
 pub async fn handle(args: &[String]) -> bool {
     let (args, site) = take_site(args);
     match args.get(1).map(String::as_str) {
-        Some("--generate-request") => generate_request(&args, site.as_deref()),
+        Some("--generate-request") => generate_request(&args, site.as_deref()).await,
         Some("--import-activation") => import_activation(&args).await,
         Some("--online-activate") => online_activate(&args, site.as_deref()).await,
         Some("--license-status") => license_status(&args).await,
+        Some("--installation-id") => show_installation_id(&args).await,
+        Some("--reset-installation-id") => reset_installation_id(&args).await,
         _ => false,
     }
 }
@@ -63,15 +72,40 @@ fn open_storage(config_path: &str) -> Storage {
         })
 }
 
-fn generate_request(args: &[String], site: Option<&str>) -> bool {
+/// The installation id for a request. `--generate-request` used to take no CONFIG:
+/// without one it reads `config.yaml` when that exists and otherwise writes a request
+/// without an id (enough for a hardware-bound key).
+async fn request_installation_id(config: Option<&str>) -> Option<String> {
+    let path = match config {
+        Some(path) => path,
+        None if std::path::Path::new("config.yaml").exists() => "config.yaml",
+        None => {
+            eprintln!(
+                "No CONFIG given and no config.yaml here: the request carries no installation id (a key issued with installation binding needs one)."
+            );
+            return None;
+        }
+    };
+    let storage = open_storage(path);
+    match installation::installation_id(&storage).await {
+        Ok(id) => Some(id),
+        Err(e) => {
+            eprintln!("Could not read the installation id: {e:#}");
+            std::process::exit(1);
+        }
+    }
+}
+
+async fn generate_request(args: &[String], site: Option<&str>) -> bool {
     if args.len() < 3 {
         eprintln!(
-            "Usage: {} --generate-request <LICENSE_KEY> [--site <NAME>]",
+            "Usage: {} --generate-request <LICENSE_KEY> [CONFIG_PATH] [--site <NAME>]",
             args[0]
         );
         std::process::exit(1);
     }
-    match request::generate_request(&args[2], site) {
+    let installation_id = request_installation_id(args.get(3).map(String::as_str)).await;
+    match request::generate_request(&args[2], site, installation_id.as_deref()) {
         Ok(path) => {
             println!("License request written to: {}", path);
             println!(
@@ -112,8 +146,9 @@ async fn online_activate(args: &[String], site: Option<&str>) -> bool {
         std::process::exit(1);
     }
     let storage = open_storage(args.get(3).map(String::as_str).unwrap_or("config.yaml"));
+    let installation_id = verification::local_installation_id(&storage).await;
     eprintln!("Contacting activation server...");
-    let blob = online::fetch_activation(&args[2], site)
+    let blob = online::fetch_activation(&args[2], site, installation_id.as_deref())
         .await
         .unwrap_or_else(|e| {
             eprintln!("{e:#}");
@@ -157,6 +192,41 @@ async fn license_status(args: &[String]) -> bool {
         }
         Err(e) => {
             eprintln!("Serialize error: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+async fn show_installation_id(args: &[String]) -> bool {
+    let storage = open_storage(args.get(2).map(String::as_str).unwrap_or("config.yaml"));
+    match installation::installation_id(&storage).await {
+        Ok(id) => {
+            println!("{id}");
+            true
+        }
+        Err(e) => {
+            eprintln!("Could not read the installation id: {e:#}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// For a database copied to a second installation (a test system made from a
+/// production backup): the copy gets its own id, so it no longer runs with the
+/// original's installation-bound licence. Not needed after a restore that replaces
+/// the original (disaster recovery): the restored id keeps the licence valid.
+async fn reset_installation_id(args: &[String]) -> bool {
+    let storage = open_storage(args.get(2).map(String::as_str).unwrap_or("config.yaml"));
+    match storage.with_conn(|c| installation::reset(c)).await {
+        Ok(id) => {
+            println!("{id}");
+            eprintln!(
+                "New installation id. A licence bound to the previous id no longer verifies here: activate a licence for this installation."
+            );
+            true
+        }
+        Err(e) => {
+            eprintln!("Could not reset the installation id: {e:#}");
             std::process::exit(1);
         }
     }

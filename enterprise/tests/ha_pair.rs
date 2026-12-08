@@ -50,8 +50,12 @@ struct Node {
     peer: String,
     role: &'static str,
     witness: Option<String>,
+    /// `witness.timeout_ms` (default 1000).
+    witness_timeout_ms: u64,
     ha_enabled: bool,
     extra_yaml: String,
+    /// Extra lines of the `ha:` section (indented by two spaces).
+    ha_extra: String,
     /// Extra environment of the process (the pair licensing test sets the machine
     /// and the real licence check).
     env: Vec<(&'static str, String)>,
@@ -70,8 +74,10 @@ impl Node {
             peer,
             role,
             witness: None,
+            witness_timeout_ms: 1000,
             ha_enabled: true,
             extra_yaml: String::new(),
+            ha_extra: String::new(),
             env: Vec::new(),
             child: None,
         }
@@ -97,9 +103,11 @@ impl Node {
                 "ha:\n  enabled: true\n  role: {}\n  node_id: {}\n  bind_address: \"127.0.0.1:{}\"\n  peer_address: \"{}\"\n  heartbeat_interval_ms: 200\n  failover_after_missed: 5\n  sync_interval_ms: 50\n  shared_secret: \"{SECRET}\"\n",
                 self.role, self.name, self.ha, self.peer
             ));
+            y.push_str(&self.ha_extra);
             if let Some(w) = &self.witness {
                 y.push_str(&format!(
-                    "  witness:\n    kind: arbiter\n    address: \"{w}\"\n    timeout_ms: 1000\n"
+                    "  witness:\n    kind: arbiter\n    address: \"{w}\"\n    timeout_ms: {}\n",
+                    self.witness_timeout_ms
                 ));
             }
         }
@@ -147,6 +155,11 @@ impl Node {
                 String::from_utf8_lossy(&out.stderr)
             ),
         )
+    }
+
+    /// The process id of the running node.
+    fn pid(&self) -> u32 {
+        self.child.as_ref().expect("the node runs").id()
     }
 
     /// kill -9
@@ -571,6 +584,19 @@ async fn poller_ids(api: &Api, n: &Node) -> Vec<String> {
             .unwrap_or_default(),
         _ => vec![],
     }
+}
+
+/// The witness alarms (`ha:witness`) of a node: (open, cleared).
+async fn witness_alarms(api: &Api, n: &Node) -> Option<(usize, usize)> {
+    let (200, Value::Array(all)) = api.get(n, "/api/v1/alarms?limit=500").await? else {
+        return None;
+    };
+    let mine: Vec<&Value> = all
+        .iter()
+        .filter(|a| a["source_key"] == "ha:witness")
+        .collect();
+    let open = mine.iter().filter(|a| a["resolved_at"].is_null()).count();
+    Some((open, mine.len() - open))
 }
 
 fn measured(line: String) {
@@ -1006,6 +1032,403 @@ impl Drop for Proxy {
     }
 }
 
+/// A TCP forwarder that can turn into a black hole: once stalled, new connections
+/// are accepted and read, but nothing is forwarded and nothing answers, as when
+/// packets are dropped on the way (no reset, the dialer only times out).
+struct StallProxy {
+    port: u16,
+    stalled: Arc<AtomicBool>,
+    accept: JoinHandle<()>,
+}
+
+impl StallProxy {
+    async fn start(upstream: String) -> StallProxy {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stalled = Arc::new(AtomicBool::new(false));
+        let st = stalled.clone();
+        let accept = tokio::spawn(async move {
+            loop {
+                let Ok((mut client, _)) = listener.accept().await else {
+                    continue;
+                };
+                let up = upstream.clone();
+                let stall = st.load(Ordering::SeqCst);
+                tokio::spawn(async move {
+                    if stall {
+                        let mut sink = tokio::io::sink();
+                        let _ = tokio::io::copy(&mut client, &mut sink).await;
+                    } else if let Ok(mut server) = TcpStream::connect(up).await {
+                        let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
+                    }
+                });
+            }
+        });
+        StallProxy {
+            port,
+            stalled,
+            accept,
+        }
+    }
+
+    fn stall(&self) {
+        self.stalled.store(true, Ordering::SeqCst);
+    }
+}
+
+impl Drop for StallProxy {
+    fn drop(&mut self) {
+        self.accept.abort();
+    }
+}
+
+// ───────────────────── a field device that sees who writes ─────────────────────
+
+/// A Modbus TCP device. It answers reads with zeros and records every write with
+/// the node process that sent it, found from the client socket through `/proc`
+/// (both nodes connect from 127.0.0.1, so the address cannot tell them apart).
+/// This is what the device sees, not what the nodes report about themselves.
+struct FakeDevice {
+    port: u16,
+    /// Every write: when it arrived and which node sent it.
+    writes: Arc<Mutex<Vec<(Instant, &'static str)>>>,
+    accept: JoinHandle<()>,
+}
+
+/// The node process (by pid) that owns the client end of a connection from
+/// `127.0.0.1:client_port` to `127.0.0.1:device_port`.
+fn socket_owner(client_port: u16, device_port: u16, nodes: &[(u32, &'static str)]) -> &'static str {
+    let Ok(table) = std::fs::read_to_string("/proc/net/tcp") else {
+        return "?";
+    };
+    let local = format!("0100007F:{client_port:04X}");
+    let remote = format!("0100007F:{device_port:04X}");
+    let Some(inode) = table.lines().skip(1).find_map(|l| {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        (f.len() > 9 && f[1] == local && f[2] == remote).then(|| f[9].to_string())
+    }) else {
+        return "?";
+    };
+    let target = format!("socket:[{inode}]");
+    for (pid, name) in nodes {
+        let Ok(fds) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
+            continue;
+        };
+        for fd in fds.flatten() {
+            if std::fs::read_link(fd.path()).is_ok_and(|l| l.to_string_lossy() == target) {
+                return name;
+            }
+        }
+    }
+    "?"
+}
+
+impl FakeDevice {
+    async fn start(nodes: Arc<Mutex<Vec<(u32, &'static str)>>>) -> FakeDevice {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let writes: Arc<Mutex<Vec<(Instant, &'static str)>>> = Arc::default();
+        let w = writes.clone();
+        let accept = tokio::spawn(async move {
+            loop {
+                let Ok((mut conn, peer)) = listener.accept().await else {
+                    continue;
+                };
+                let known = nodes.lock().unwrap().clone();
+                let who = socket_owner(peer.port(), port, &known);
+                let w = w.clone();
+                tokio::spawn(async move {
+                    let mut head = [0u8; 7];
+                    while conn.read_exact(&mut head).await.is_ok() {
+                        let len = u16::from_be_bytes([head[4], head[5]]) as usize;
+                        if !(2..=260).contains(&len) {
+                            return;
+                        }
+                        let mut pdu = vec![0u8; len - 1];
+                        if conn.read_exact(&mut pdu).await.is_err() {
+                            return;
+                        }
+                        let qty = |p: &[u8]| u16::from_be_bytes([p[3], p[4]]) as usize;
+                        let reply: Vec<u8> = match pdu[0] {
+                            1 | 2 if pdu.len() >= 5 => {
+                                let n = qty(&pdu).div_ceil(8);
+                                [vec![pdu[0], n as u8], vec![0; n]].concat()
+                            }
+                            3 | 4 if pdu.len() >= 5 => {
+                                let n = qty(&pdu) * 2;
+                                [vec![pdu[0], n as u8], vec![0; n]].concat()
+                            }
+                            5 | 6 if pdu.len() >= 5 => {
+                                w.lock().unwrap().push((Instant::now(), who));
+                                pdu[..5].to_vec()
+                            }
+                            15 | 16 if pdu.len() >= 5 => {
+                                w.lock().unwrap().push((Instant::now(), who));
+                                pdu[..5].to_vec()
+                            }
+                            fc => vec![fc | 0x80, 1],
+                        };
+                        let mut frame = head[..4].to_vec();
+                        frame.extend_from_slice(&((reply.len() + 1) as u16).to_be_bytes());
+                        frame.push(head[6]);
+                        frame.extend_from_slice(&reply);
+                        if conn.write_all(&frame).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        FakeDevice {
+            port,
+            writes,
+            accept,
+        }
+    }
+
+    fn writes(&self) -> Vec<(Instant, &'static str)> {
+        self.writes.lock().unwrap().clone()
+    }
+}
+
+impl Drop for FakeDevice {
+    fn drop(&mut self) {
+        self.accept.abort();
+    }
+}
+
+/// Like an operator station or a flow on each node: a tag write to each node
+/// every 25 ms. A node that is not active refuses it (503); an active node queues
+/// it and its command queue writes it to the device. Returns, per node, how many
+/// requests got which HTTP status (0: no answer within 500 ms).
+fn write_to_both(
+    api: Api,
+    nodes: [u16; 2],
+    tag: i64,
+    stop: Arc<AtomicBool>,
+) -> JoinHandle<[std::collections::BTreeMap<u16, usize>; 2]> {
+    tokio::spawn(async move {
+        let mut i = 0u32;
+        let mut statuses: [std::collections::BTreeMap<u16, usize>; 2] = Default::default();
+        while !stop.load(Ordering::SeqCst) {
+            i += 1;
+            let send = |port: u16| {
+                let api = api.clone();
+                async move {
+                    api.http
+                        .post(format!("http://127.0.0.1:{port}/api/v1/tags/{tag}/write"))
+                        .header("Cookie", &api.cookie)
+                        .json(&json!({"value": i % 1000}))
+                        .timeout(Duration::from_millis(500))
+                        .send()
+                        .await
+                        .map_or(0, |r| r.status().as_u16())
+                }
+            };
+            let (sa, sb) = tokio::join!(send(nodes[0]), send(nodes[1]));
+            *statuses[0].entry(sa).or_default() += 1;
+            *statuses[1].entry(sb).or_default() += 1;
+            sleep(Duration::from_millis(25)).await;
+        }
+        statuses
+    })
+}
+
+/// What the device saw: writes per node, the writes of `first` after the first
+/// write of `second`, and how often the writer changed.
+fn write_report(
+    writes: &[(Instant, &'static str)],
+    first: &str,
+    second: &str,
+) -> (usize, usize, usize, usize, usize) {
+    let of = |n: &str| writes.iter().filter(|(_, w)| *w == n).count();
+    let unknown = writes
+        .iter()
+        .filter(|(_, w)| *w != first && *w != second)
+        .count();
+    let second_from = writes.iter().position(|(_, w)| *w == second);
+    let late = second_from.map_or(0, |i| {
+        writes[i..].iter().filter(|(_, w)| *w == first).count()
+    });
+    let switches = writes.windows(2).filter(|p| p[0].1 != p[1].1).count();
+    (of(first), of(second), unknown, late, switches)
+}
+
+/// The primary is cut off from everything (pair link and arbiter) by a black
+/// hole, with the longest renewal attempt the config allows for a 1 s lease:
+/// it must stop acting when its lease ends on its own clock, not when the
+/// stuck renewal finally times out, because the arbiter lets the standby take
+/// the lease right after it ends. Two active nodes at once is the failure.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_isolated_primary_stops_at_its_lease_end_even_while_a_renewal_hangs() {
+    let _serial = SERIAL.lock().await;
+    let root = tempfile::tempdir().unwrap();
+    let wport = free_port();
+    let l = TcpListener::bind(("127.0.0.1", wport)).await.unwrap();
+    let arbiter = tokio::spawn(voltrus_enterprise::ha::witness::run_arbiter_on(
+        l,
+        SECRET,
+        root.path().join("witness.json"),
+    ));
+
+    let mut a = Node::new(root.path(), "node-a", "primary", String::new());
+    let mut b = Node::new(root.path(), "node-b", "standby", String::new());
+    let proxy_to_b = Proxy::start(format!("127.0.0.1:{}", b.ha)).await;
+    let proxy_to_a = Proxy::start(format!("127.0.0.1:{}", a.ha)).await;
+    let a_to_arbiter = StallProxy::start(format!("127.0.0.1:{wport}")).await;
+    a.peer = format!("127.0.0.1:{}", proxy_to_b.port);
+    b.peer = format!("127.0.0.1:{}", proxy_to_a.port);
+    a.witness = Some(format!("127.0.0.1:{}", a_to_arbiter.port));
+    b.witness = Some(format!("127.0.0.1:{wport}"));
+    // Each renewal attempt may block for 2 x 3000 ms, far past the 1 s lease.
+    a.witness_timeout_ms = 3000;
+
+    // A field device both nodes can write to (grid review H2, recommendation 3).
+    let pids: Arc<Mutex<Vec<(u32, &'static str)>>> = Arc::default();
+    let device = FakeDevice::start(pids.clone()).await;
+
+    seed_admin(&a.db()).await;
+    a.start();
+    wait_up(&a).await;
+    let api = Api::login(&a).await;
+    wait_role(&api, &a, "primary", Duration::from_secs(30)).await;
+    b.start();
+    wait_up(&b).await;
+    wait_streaming(&api, &b).await;
+    pids.lock()
+        .unwrap()
+        .extend([(a.pid(), "node-a"), (b.pid(), "node-b")]);
+
+    // A writable setpoint on the device, configured on the primary.
+    let mut plc = device_json("plc");
+    plc["port"] = json!(device.port);
+    plc["registers"] = json!([{"name": "sp", "address": 0, "register_type": "uint16", "register_area": "holding"}]);
+    let (s, v, _) = api.post(&a, "/api/v1/modbus-devices", plc).await.unwrap();
+    assert!(s == 200 || s == 201, "create the device: {s} {v}");
+    let (s, v, _) = api
+        .post(
+            &a,
+            "/api/v1/data-sources",
+            json!({"key": "sp", "name": "sp", "source_type": "modbus", "device_id": "plc"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(s, 201, "create the tag: {v}");
+    let tag = v["id"].as_i64().unwrap();
+    let (s, v, _) = api
+        .call(
+            reqwest::Method::PATCH,
+            &a,
+            &format!("/api/v1/data-sources/{tag}/write-policy"),
+            Some(json!({"writable": true})),
+        )
+        .await
+        .unwrap();
+    assert_eq!(s, 200, "make the tag writable: {v}");
+    wait_until(
+        "the writable tag on the standby",
+        Duration::from_secs(10),
+        || async {
+            (scalar(
+                &b.db(),
+                "SELECT COUNT(*) FROM data_sources WHERE writable != 0",
+            )? == 1)
+                .then_some(())
+        },
+    )
+    .await;
+    let stop_writes = Arc::new(AtomicBool::new(false));
+    let writer = write_to_both(api.clone(), [a.http, b.http], tag, stop_writes.clone());
+    wait_until(
+        "the primary writes to the device",
+        Duration::from_secs(15),
+        || async {
+            device
+                .writes()
+                .iter()
+                .any(|(_, w)| *w == "node-a")
+                .then_some(())
+        },
+    )
+    .await;
+
+    let monitor = DualActiveMonitor::start(api.clone(), a.http, b.http);
+    sleep(Duration::from_secs(2)).await;
+
+    let t = Instant::now();
+    a_to_arbiter.stall();
+    proxy_to_b.block();
+    proxy_to_a.block();
+    let fenced = wait_role(&api, &a, "fenced", Duration::from_secs(30)).await;
+    let a_stopped = t.elapsed();
+    let promoted = wait_role(&api, &b, "primary", Duration::from_secs(30)).await;
+    let b_started = t.elapsed();
+    assert_eq!(fenced["active"], false);
+    assert_eq!(promoted["active"], true);
+    wait_until(
+        "the new primary writes to the device",
+        Duration::from_secs(15),
+        || async {
+            device
+                .writes()
+                .iter()
+                .any(|(_, w)| *w == "node-b")
+                .then_some(())
+        },
+    )
+    .await;
+    sleep(Duration::from_secs(2)).await;
+    stop_writes.store(true, Ordering::SeqCst);
+    let [http_a, http_b] = writer.await.unwrap();
+    measured(format!(
+        "tag writes offered (HTTP status: count): node-a {http_a:?}, node-b {http_b:?}"
+    ));
+    let (violations, samples) = monitor.finish().await;
+    measured(format!(
+        "isolated primary (black hole, witness timeout 3000 ms, lease 1 s): stopped after {} ms, standby active after {} ms, dual-active samples {violations} of {samples}",
+        a_stopped.as_millis(),
+        b_started.as_millis()
+    ));
+    let writes = device.writes();
+    let (from_a, from_b, unknown, a_after_b, switches) = write_report(&writes, "node-a", "node-b");
+    let a_after_cut = writes
+        .iter()
+        .filter(|(at, w)| *at >= t && *w == "node-a")
+        .count();
+    let last_a = writes
+        .iter()
+        .rev()
+        .find(|(_, w)| *w == "node-a")
+        .map(|(at, _)| at.saturating_duration_since(t).as_millis());
+    let first_b = writes
+        .iter()
+        .find(|(_, w)| *w == "node-b")
+        .map(|(at, _)| at.saturating_duration_since(t).as_millis());
+    measured(format!(
+        "device-side writes in the isolated-primary scenario: node-a {from_a} ({a_after_cut} after the cut, last at {last_a:?} ms), node-b {from_b} (first at {first_b:?} ms after the cut), unattributed {unknown}, node-a writes after node-b's first {a_after_b}, writer changes {switches}"
+    ));
+    assert!(samples > 30);
+    assert_eq!(
+        violations, 0,
+        "the isolated primary still acted after the standby took over"
+    );
+    assert!(
+        from_a > 0 && from_b > 0,
+        "both nodes wrote in turn: {from_a} / {from_b}"
+    );
+    assert_eq!(unknown, 0, "every write is attributed to a node");
+    assert_eq!(
+        a_after_b, 0,
+        "the device saw the isolated primary write after the standby had started writing"
+    );
+    assert_eq!(
+        switches, 1,
+        "one hand-over from node-a to node-b, no interleaving"
+    );
+    arbiter.abort();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_partition_never_produces_two_primaries_with_an_arbiter() {
     let _serial = SERIAL.lock().await;
@@ -1080,9 +1503,42 @@ async fn a_partition_never_produces_two_primaries_with_an_arbiter() {
     );
 
     // 2. The primary loses the arbiter: it fences itself. Nobody else may act either.
+    assert_eq!(
+        witness_alarms(&api, &a).await,
+        Some((0, 0)),
+        "no alarm while the arbiter answers"
+    );
+    let t_lost = Instant::now();
     arbiter.abort();
     let fenced = wait_role(&api, &a, "fenced", Duration::from_secs(15)).await;
     assert_eq!(fenced["active"], false);
+    // It says so with a system alarm (grid review H3).
+    wait_until(
+        "the witness alarm on the fenced node",
+        Duration::from_secs(10),
+        || async {
+            witness_alarms(&api, &a)
+                .await
+                .filter(|(open, _)| *open == 1)
+        },
+    )
+    .await;
+    measured(format!(
+        "arbiter lost: witness alarm open on the primary {} ms after the arbiter stopped",
+        t_lost.elapsed().as_millis()
+    ));
+    let alarm = match api.get(&a, "/api/v1/alarms?limit=500").await {
+        Some((200, Value::Array(all))) => all
+            .into_iter()
+            .find(|x| x["source_key"] == "ha:witness")
+            .unwrap(),
+        other => panic!("alarm list: {other:?}"),
+    };
+    assert_eq!(alarm["severity"], "critical");
+    assert!(
+        alarm["message"].as_str().unwrap().contains("node-a"),
+        "{alarm}"
+    );
     sleep(Duration::from_secs(3)).await;
     let sb = api.status(&b).await.unwrap();
     assert_eq!(role_of(&sb), "standby", "no arbiter, no takeover: {sb}");
@@ -1090,6 +1546,12 @@ async fn a_partition_never_produces_two_primaries_with_an_arbiter() {
     let arbiter = start_arbiter(wport, state.clone()).await;
     let back = wait_role(&api, &a, "primary", Duration::from_secs(40)).await;
     assert_eq!(back["epoch"], pa["epoch"], "the same term resumes");
+    wait_until(
+        "the witness alarm cleared",
+        Duration::from_secs(10),
+        || async { witness_alarms(&api, &a).await.filter(|c| *c == (0, 1)) },
+    )
+    .await;
     wait_streaming(&api, &b).await;
 
     // 3. The primary dies for real: once its lease ran out the standby takes over.
@@ -1204,6 +1666,58 @@ async fn a_node_with_ha_disabled_behaves_as_before() {
         .map(|(s, v, _)| (s, v))
         .unwrap();
     assert_eq!(s, 400, "no HA, nothing to switch: {v}");
+}
+
+/// Grid review H1: a pair without an arbiter witness and with writable tags
+/// refuses to start, unless `ha.allow_writes_without_arbiter: true` says the
+/// operator accepts that a broken link lets both nodes write. (Pairs with
+/// read-only tags start without an arbiter: every other test here does.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pair_with_writable_tags_needs_an_arbiter_or_the_opt_out() {
+    let _serial = SERIAL.lock().await;
+    let root = tempfile::tempdir().unwrap();
+    let mut n = Node::new(root.path(), "node-a", "primary", "127.0.0.1:1".into());
+    seed_admin(&n.db()).await;
+    exec(
+        &n.db(),
+        "INSERT INTO data_sources (key, name, min_val, max_val, warn_val, crit_val, base_val, source_type, writable)
+         VALUES ('pv', 'pv', 0, 1, 0, 0, 0, 'modbus', 0),
+                ('breaker_cmd', 'breaker_cmd', 0, 1, 0, 0, 0, 'modbus', 1);",
+    );
+
+    n.start();
+    let mut child = n.child.take().unwrap();
+    let t = Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break s;
+        }
+        assert!(
+            t.elapsed() < Duration::from_secs(30),
+            "the node did not stop"
+        );
+        sleep(Duration::from_millis(100)).await;
+    };
+    assert!(!status.success(), "it must not start");
+    let log = std::fs::read_to_string(n.dir.join("node.log")).unwrap();
+    assert!(
+        log.contains("hot standby refuses to start: 1 tag(s) are writable (breaker_cmd)"),
+        "{log}"
+    );
+    assert!(
+        log.contains("ha.allow_writes_without_arbiter: true"),
+        "{log}"
+    );
+
+    n.ha_extra = "  allow_writes_without_arbiter: true\n".into();
+    n.start();
+    assert_eq!(wait_up(&n).await, None, "it starts as the active node");
+    let log = std::fs::read_to_string(n.dir.join("node.log")).unwrap();
+    assert!(
+        log.contains("starting because ha.allow_writes_without_arbiter is set"),
+        "{log}"
+    );
+    n.kill();
 }
 
 // ───────────────────────── one licence for the pair ─────────────────────────

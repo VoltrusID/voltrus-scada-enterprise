@@ -11,7 +11,12 @@
 //! cargo run --example sign_activation -- \
 //!     --key /path/to/license-signing-key.txt --tier enterprise \
 //!     [--license-key K] [--expires 2027-01-01T00:00:00Z] [--fingerprint sha256:..] \
-//!     [--issued-at RFC3339] --out activation.bin
+//!     [--issued-at RFC3339] [--installation-id ID] --out activation.bin
+//!
+//! `--installation-id` issues an installation-bound activation (`binding:
+//! "installation"`), the way the worker does for a key issued with installation
+//! binding: read the id with `voltrus --installation-id CONFIG`. Without it the file
+//! is hardware-bound, as before.
 //!
 //! The key file holds either a bare 64 hex character seed or a `PRIVATE_KEY=<hex>` line.
 
@@ -31,6 +36,12 @@ struct Payload {
     expires_at: Option<String>,
     tier: Option<String>,
     device_limit: Option<u32>,
+    // The verifier's per-site and fallback fields sit here; this tool never signs
+    // them, and absent fields are omitted, so the binding fields follow directly.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    binding: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    installation_id: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -78,6 +89,13 @@ fn main() {
             .unwrap()
     });
 
+    let installation_id = arg(&args, "--installation-id");
+    if let Some(id) = &installation_id
+        && !voltrus_enterprise::licensing::installation::is_valid_id(id)
+    {
+        die("--installation-id must be the id `voltrus --installation-id` prints");
+    }
+
     let signing = SigningKey::from_bytes(&load_seed(&key_path));
     let payload = Payload {
         version: 2,
@@ -88,6 +106,8 @@ fn main() {
         expires_at: arg(&args, "--expires"),
         tier: Some(tier),
         device_limit: None,
+        binding: installation_id.as_ref().map(|_| "installation".to_string()),
+        installation_id,
     };
     let signature = signing.sign(&serde_json::to_vec(&payload).unwrap());
     let activation = Activation {

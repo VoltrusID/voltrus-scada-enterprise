@@ -11,8 +11,10 @@
 //!
 //! The design notes and the data-loss bound are in `docs/enterprise/hot-standby.md`.
 
+pub mod alarm;
 mod boot;
 pub mod ha_api;
+pub mod kube;
 pub mod link;
 mod node;
 mod session;

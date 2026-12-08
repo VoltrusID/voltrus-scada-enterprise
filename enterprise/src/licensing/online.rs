@@ -14,10 +14,10 @@ use voltrus::license::LicenseStatus;
 use voltrus::models::LicenseActivationRow;
 use voltrus::storage::Storage;
 
-use super::activation::{self, LicenseActivation};
+use super::activation::{self, Binding, LicenseActivation};
 use super::fingerprint::{Fingerprint, collect_fingerprint};
 use super::request::build_request;
-use super::verification::{evaluate_activation, resolve_license_status};
+use super::verification::{evaluate_activation, local_installation_id, resolve_license_status};
 
 const DEFAULT_ACTIVATION_BASE: &str = "https://activate.voltrus.id";
 
@@ -41,27 +41,34 @@ fn endpoint(path: &str) -> String {
     format!("{}/{}", base.trim_end_matches('/'), path)
 }
 
-/// Ask the activation server to bind a key to this machine and return the signed
-/// activation file. `site_name` names the site of a key that has none yet.
+/// Ask the activation server to bind a key to this machine (or, for a key issued
+/// with installation binding, to `installation_id`) and return the signed activation
+/// file. `site_name` names the site of a key that has none yet.
 pub async fn fetch_activation(
     license_key: &str,
     site_name: Option<&str>,
+    installation_id: Option<&str>,
 ) -> anyhow::Result<Vec<u8>> {
-    post_request("activate", license_key, site_name).await
+    post_request("activate", license_key, site_name, installation_id).await
 }
 
 /// Ask the activation server for a fresh activation (new expiry) for a key that is
-/// already bound to this machine. Never binds and never uses up an activation.
-pub async fn fetch_renewal(license_key: &str) -> anyhow::Result<Vec<u8>> {
-    post_request("renew", license_key, None).await
+/// already bound to this machine or installation. Never binds and never uses up an
+/// activation.
+pub async fn fetch_renewal(
+    license_key: &str,
+    installation_id: Option<&str>,
+) -> anyhow::Result<Vec<u8>> {
+    post_request("renew", license_key, None, installation_id).await
 }
 
 async fn post_request(
     path: &str,
     license_key: &str,
     site_name: Option<&str>,
+    installation_id: Option<&str>,
 ) -> anyhow::Result<Vec<u8>> {
-    let request_data = build_request(license_key, site_name)?;
+    let request_data = build_request(license_key, site_name, installation_id)?;
     let file_part = reqwest::multipart::Part::bytes(request_data)
         .file_name("license-request.bin")
         .mime_str("application/octet-stream")?;
@@ -102,26 +109,49 @@ async fn post_request(
 
 /// Verify an activation file and store it. Returns the verified activation.
 ///
-/// Refuses files signed for another machine and files whose licence lapsed
-/// beyond the grace period.
+/// Refuses files signed for another machine (or installation) and files whose
+/// licence lapsed beyond the grace period.
 pub async fn store_activation(
     storage: &Storage,
     blob: Vec<u8>,
 ) -> anyhow::Result<LicenseActivation> {
     let activation = activation::verify_activation_signature(&blob)?;
-    store_verified(storage, blob, activation, collect_fingerprint()).await
+    let installation = local_installation_id(storage).await;
+    store_verified(
+        storage,
+        blob,
+        activation,
+        collect_fingerprint(),
+        installation.as_deref(),
+    )
+    .await
 }
 
-/// Judge a signature-checked activation against this machine and the clock, then
-/// persist it with the site and support columns the status endpoints report.
+/// Judge a signature-checked activation against what it is bound to (this machine,
+/// or this installation's id) and the clock, then persist it with the site and
+/// support columns the status endpoints report. The fingerprint columns are stored
+/// for every binding; an installation-bound licence never checks them.
 async fn store_verified(
     storage: &Storage,
     blob: Vec<u8>,
     activation: LicenseActivation,
     fingerprint: Fingerprint,
+    installation_id: Option<&str>,
 ) -> anyhow::Result<LicenseActivation> {
-    if activation.fingerprint_hash != fingerprint.hash() {
-        bail!("This activation file was issued for a different machine.");
+    match activation.binding()? {
+        Binding::Hardware => {
+            if activation.fingerprint_hash != fingerprint.hash() {
+                bail!("This activation file was issued for a different machine.");
+            }
+        }
+        Binding::Installation(signed_id) => {
+            if installation_id != Some(signed_id.as_str()) {
+                bail!(
+                    "This activation file was issued for a different installation (installation id {signed_id}). This installation's id is {}.",
+                    installation_id.unwrap_or("unknown")
+                );
+            }
+        }
     }
     if let LicenseStatus::Expired { message, .. } =
         evaluate_activation(&activation, OffsetDateTime::now_utc())
@@ -231,7 +261,8 @@ pub async fn renew_now(
         .get_license_activation()
         .await?
         .context("No licence is activated")?;
-    let blob = fetch_renewal(&row.license_key).await?;
+    let installation = local_installation_id(storage).await;
+    let blob = fetch_renewal(&row.license_key, installation.as_deref()).await?;
     apply_activation(storage, status, blob).await
 }
 
@@ -392,6 +423,8 @@ mod tests {
             site_name: Some("Plant 1".into()),
             support_until: Some(1_900_000_000),
             fallback_until: None,
+            binding: None,
+            installation_id: None,
             signature: String::new(),
         }
     }
@@ -400,7 +433,7 @@ mod tests {
     async fn site_and_support_are_persisted_with_the_activation() {
         let storage = Storage::new_in_memory().unwrap();
         let fp = fingerprint();
-        store_verified(&storage, b"blob".to_vec(), activation_for(&fp), fp)
+        store_verified(&storage, b"blob".to_vec(), activation_for(&fp), fp, None)
             .await
             .unwrap();
         let row = storage.get_license_activation().await.unwrap().unwrap();
@@ -417,7 +450,7 @@ mod tests {
         activation.site_id = None;
         activation.site_name = None;
         activation.support_until = None;
-        store_verified(&storage, b"blob".to_vec(), activation, fp)
+        store_verified(&storage, b"blob".to_vec(), activation, fp, None)
             .await
             .unwrap();
         let row = storage.get_license_activation().await.unwrap().unwrap();
@@ -435,12 +468,13 @@ mod tests {
             b"first".to_vec(),
             activation_for(&fp),
             fingerprint(),
+            None,
         )
         .await
         .unwrap();
         let mut renewed = activation_for(&fp);
         renewed.support_until = Some(2_000_000_000);
-        store_verified(&storage, b"second".to_vec(), renewed, fp)
+        store_verified(&storage, b"second".to_vec(), renewed, fp, None)
             .await
             .unwrap();
         let row = storage.get_license_activation().await.unwrap().unwrap();
@@ -458,10 +492,78 @@ mod tests {
             b"blob".to_vec(),
             activation_for(&other),
             fingerprint(),
+            None,
         )
         .await
         .unwrap_err();
         assert!(err.to_string().contains("different machine"));
         assert!(storage.get_license_activation().await.unwrap().is_none());
+    }
+
+    const INSTALLATION: &str = "0b0e8a5c-1f3a-4f6e-9d0a-5d1d8f4c7a11";
+
+    fn installation_bound(fp: &Fingerprint, id: &str) -> LicenseActivation {
+        LicenseActivation {
+            binding: Some("installation".into()),
+            installation_id: Some(id.into()),
+            ..activation_for(fp)
+        }
+    }
+
+    #[tokio::test]
+    async fn an_installation_bound_activation_is_stored_on_its_installation_on_any_machine() {
+        let storage = Storage::new_in_memory().unwrap();
+        // Issued while the pod ran on one node, imported after it moved to another.
+        let mut issued_on = fingerprint();
+        issued_on.hostname = "voltrus-7d9f".into();
+        issued_on.mac = "aa".into();
+        issued_on.machine_id = "unknown".into();
+        store_verified(
+            &storage,
+            b"blob".to_vec(),
+            installation_bound(&issued_on, INSTALLATION),
+            fingerprint(),
+            Some(INSTALLATION),
+        )
+        .await
+        .unwrap();
+        assert!(storage.get_license_activation().await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn an_installation_bound_activation_for_another_installation_is_refused() {
+        let storage = Storage::new_in_memory().unwrap();
+        let fp = fingerprint();
+        for local in [Some("1b0e8a5c-1f3a-4f6e-9d0a-5d1d8f4c7a11"), None] {
+            let err = store_verified(
+                &storage,
+                b"blob".to_vec(),
+                installation_bound(&fp, INSTALLATION),
+                fingerprint(),
+                local,
+            )
+            .await
+            .unwrap_err();
+            assert!(err.to_string().contains("different installation"), "{err}");
+        }
+        assert!(storage.get_license_activation().await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_hardware_bound_activation_ignores_the_installation_id() {
+        let storage = Storage::new_in_memory().unwrap();
+        let mut other = fingerprint();
+        other.machine_id = "someone-else".into();
+        // Same installation id, other machine: still refused.
+        let err = store_verified(
+            &storage,
+            b"blob".to_vec(),
+            activation_for(&other),
+            fingerprint(),
+            Some(INSTALLATION),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("different machine"));
     }
 }

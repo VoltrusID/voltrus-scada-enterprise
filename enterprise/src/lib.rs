@@ -47,6 +47,11 @@ impl Extension for Enterprise {
         "enterprise"
     }
 
+    /// The Enterprise package version, not the core's (x-voltrus-version, readiness).
+    fn version(&self) -> &'static str {
+        env!("CARGO_PKG_VERSION")
+    }
+
     fn resolve_license<'a>(&'a self, storage: &'a Storage) -> BoxFuture<'a, LicenseStatus> {
         Box::pin(licensing::resolve_license_status(storage))
     }

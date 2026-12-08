@@ -22,6 +22,12 @@ const FEATURE_SITE_SUPPORT: &str = "site_support";
 /// a client that lists it.
 const FEATURE_FALLBACK: &str = "fallback";
 
+/// Capability: this build verifies an installation-bound activation (signed
+/// `binding: "installation"` and `installation_id`, see [`super::installation`]).
+/// The issuer signs a key issued with installation binding only for a client that
+/// lists it and sends its installation id; any other key stays hardware-bound.
+const FEATURE_INSTALLATION_BINDING: &str = "installation_binding";
+
 #[derive(Serialize, Deserialize, Debug)]
 pub struct LicenseRequest {
     version: u8,
@@ -36,6 +42,11 @@ pub struct LicenseRequest {
     /// What this build can verify, see [`FEATURE_SITE_SUPPORT`].
     #[serde(default)]
     features: Vec<String>,
+    /// This installation's id (see [`super::installation`]). The issuer uses it only
+    /// for a key issued with installation binding. Absent when the request was
+    /// written without access to the database.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    installation_id: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -59,9 +70,13 @@ pub fn normalize_site_name(raw: &str) -> anyhow::Result<Option<String>> {
     Ok(Some(name.to_string()))
 }
 
-/// Build the signed-request payload (magic header plus JSON) for a licence key and,
-/// optionally, the name of the site it is activated for.
-pub fn build_request(license_key: &str, site_name: Option<&str>) -> anyhow::Result<Vec<u8>> {
+/// Build the signed-request payload (magic header plus JSON) for a licence key,
+/// optionally the name of the site it is activated for, and this installation's id.
+pub fn build_request(
+    license_key: &str,
+    site_name: Option<&str>,
+    installation_id: Option<&str>,
+) -> anyhow::Result<Vec<u8>> {
     let site_name = match site_name {
         Some(raw) => normalize_site_name(raw)?,
         None => None,
@@ -88,7 +103,9 @@ pub fn build_request(license_key: &str, site_name: Option<&str>) -> anyhow::Resu
         features: vec![
             FEATURE_SITE_SUPPORT.to_string(),
             FEATURE_FALLBACK.to_string(),
+            FEATURE_INSTALLATION_BINDING.to_string(),
         ],
+        installation_id: installation_id.map(str::to_string),
     };
 
     let json = serde_json::to_vec(&request)?;
@@ -100,9 +117,16 @@ pub fn build_request(license_key: &str, site_name: Option<&str>) -> anyhow::Resu
 }
 
 /// Write `license-request.bin` in the current directory and return its path.
-pub fn generate_request(license_key: &str, site_name: Option<&str>) -> anyhow::Result<String> {
+pub fn generate_request(
+    license_key: &str,
+    site_name: Option<&str>,
+    installation_id: Option<&str>,
+) -> anyhow::Result<String> {
     let filename = "license-request.bin".to_string();
-    std::fs::write(&filename, build_request(license_key, site_name)?)?;
+    std::fs::write(
+        &filename,
+        build_request(license_key, site_name, installation_id)?,
+    )?;
     Ok(filename)
 }
 
@@ -121,7 +145,7 @@ mod tests {
 
     #[test]
     fn test_generate_and_parse_request() {
-        let data = build_request("test-key-123", None).unwrap();
+        let data = build_request("test-key-123", None, None).unwrap();
         let request = parse_request(&data).unwrap();
         assert_eq!(request.version, 1);
         assert_eq!(request.license_key, "test-key-123");
@@ -130,13 +154,31 @@ mod tests {
         assert_eq!(request.site_name, None);
         assert_eq!(
             request.features,
-            vec!["site_support".to_string(), "fallback".to_string()]
+            vec![
+                "site_support".to_string(),
+                "fallback".to_string(),
+                "installation_binding".to_string()
+            ]
         );
+        assert_eq!(request.installation_id, None);
+    }
+
+    #[test]
+    fn request_carries_the_installation_id() {
+        let id = "0b0e8a5c-1f3a-4f6e-9d0a-5d1d8f4c7a11";
+        let data = build_request("test-key-123", None, Some(id)).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&data[REQUEST_MAGIC.len()..]).unwrap();
+        assert_eq!(json["installation_id"], id);
+        assert_eq!(json["features"][2], "installation_binding");
+        // Without one the field is left out, as in every earlier request.
+        let data = build_request("test-key-123", None, None).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&data[REQUEST_MAGIC.len()..]).unwrap();
+        assert!(json.get("installation_id").is_none());
     }
 
     #[test]
     fn request_carries_the_trimmed_site_name() {
-        let data = build_request("test-key-123", Some("  Plant 1, Line A  ")).unwrap();
+        let data = build_request("test-key-123", Some("  Plant 1, Line A  "), None).unwrap();
         let request = parse_request(&data).unwrap();
         assert_eq!(request.site_name.as_deref(), Some("Plant 1, Line A"));
         // The wire format is the plain JSON the worker reads.
@@ -148,16 +190,16 @@ mod tests {
 
     #[test]
     fn request_without_a_site_omits_the_field() {
-        let data = build_request("test-key-123", Some("   ")).unwrap();
+        let data = build_request("test-key-123", Some("   "), None).unwrap();
         let json: serde_json::Value = serde_json::from_slice(&data[REQUEST_MAGIC.len()..]).unwrap();
         assert!(json.get("site_name").is_none());
     }
 
     #[test]
     fn site_names_the_issuer_would_refuse_are_rejected_up_front() {
-        assert!(build_request("k", Some(&"x".repeat(MAX_SITE_NAME_CHARS + 1))).is_err());
-        assert!(build_request("k", Some(&"x".repeat(MAX_SITE_NAME_CHARS))).is_ok());
-        assert!(build_request("k", Some("bad\nname")).is_err());
+        assert!(build_request("k", Some(&"x".repeat(MAX_SITE_NAME_CHARS + 1)), None).is_err());
+        assert!(build_request("k", Some(&"x".repeat(MAX_SITE_NAME_CHARS)), None).is_ok());
+        assert!(build_request("k", Some("bad\nname"), None).is_err());
     }
 
     #[test]
@@ -169,6 +211,7 @@ mod tests {
         let request = parse_request(&data).unwrap();
         assert_eq!(request.site_name, None);
         assert!(request.features.is_empty());
+        assert_eq!(request.installation_id, None);
     }
 
     #[test]

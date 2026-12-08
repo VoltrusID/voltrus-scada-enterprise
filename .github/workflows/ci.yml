@@ -98,3 +98,15 @@ jobs:
 
       - name: Scan full history
         run: gitleaks git --no-banner --redact --verbose .
+
+  deploy-script:
+    name: deploy.sh (shellcheck, test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Shellcheck
+        run: shellcheck deploy/deploy.sh deploy/tests/deploy_test.sh
+
+      - name: Test with fake ssh, systemctl and curl
+        run: deploy/tests/deploy_test.sh

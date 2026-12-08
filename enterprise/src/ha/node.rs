@@ -130,6 +130,9 @@ pub struct Node {
     inbound: Arc<Semaphore>,
     /// A controlled hand-over is running: the node is passive on purpose.
     pub(super) switching: AtomicBool,
+    /// Whether the witness answered at the last check (`None`: not checked yet).
+    /// Raises and clears the witness alarm (`run_witness_alarm`).
+    witness_seen: watch::Sender<Option<bool>>,
 }
 
 /// Where a node stands when it starts.
@@ -173,6 +176,14 @@ impl Node {
         record: &NodeRecord,
     ) -> Result<Arc<Self>> {
         let witness = Witness::from_config(cfg.witness.as_ref(), &security)?;
+        if !witness.is_arbiter() {
+            tracing::warn!(
+                "HA: no arbiter witness. If the pair link breaks while both nodes run, both become \
+                 active and both poll and write to devices until the link heals; the loser's \
+                 changes are then discarded. Sites that write to devices should set \
+                 ha.witness.kind: arbiter (docs/enterprise/hot-standby.md, Failover safety)."
+            );
+        }
         let now = Instant::now();
         let dynamic = Dyn {
             role_since: Some(now),
@@ -203,6 +214,7 @@ impl Node {
             lease_until: Mutex::new(None),
             inbound: Arc::new(Semaphore::new(16)),
             switching: AtomicBool::new(false),
+            witness_seen: watch::channel(None).0,
         }))
     }
 
@@ -230,7 +242,16 @@ impl Node {
 
     /// Spawn the listener, the connector and the monitor.
     pub fn start(self: &Arc<Self>) {
+        // The role the node starts with (decided at boot) labels its pod; later
+        // changes go through go_active / go_passive.
+        super::kube::label_role(voltrus::node_role::is_active());
         tokio::spawn(self.clone().run_listener());
+        if self.witness.is_arbiter() {
+            tokio::spawn(self.clone().run_lease_watchdog());
+        }
+        if self.witness.kind_name().is_some() {
+            tokio::spawn(self.clone().run_witness_alarm());
+        }
         tokio::spawn(self.clone().run_connector());
         tokio::spawn(self.clone().run_monitor());
         tracing::info!(
@@ -565,6 +586,11 @@ impl Node {
     /// the standby is configured to read.
     async fn go_passive(&self) {
         voltrus::node_role::set(false, self.cfg.standby_polling);
+        // Browsers on this node are read-only from now on: ask them to reconnect,
+        // through the load balancer, to the node that takes over; and move this
+        // pod out of the chart's `voltrus` Service.
+        voltrus::lifecycle::request_reconnect("this node is no longer the active node");
+        super::kube::label_role(false);
         if !self.cfg.standby_polling {
             self.pollers.release_all().await;
         }
@@ -574,6 +600,7 @@ impl Node {
     /// Start acting: device owner services on.
     async fn go_active(self: &Arc<Self>) {
         voltrus::node_role::set(true, false);
+        super::kube::label_role(true);
         let running: HashSet<String> = lock(&self.dynamic).peer_running.iter().cloned().collect();
         match self.pollers.start_configured(&running).await {
             Ok(n) => tracing::info!("HA: started {n} device poller(s)"),
@@ -758,7 +785,10 @@ impl Node {
                 rec.needs_full_sync = false;
                 rec.last_failover_at = Some(now);
                 rec.last_failover_reason = Some(reason2);
-                store::save_node(c, &rec)
+                store::save_node(c, &rec)?;
+                // The pair converges on this node's installation id (installation-bound
+                // licences), also when the two ids diverged before this build replicated it.
+                crate::licensing::installation::announce(c)
             })
             .await?;
         self.epoch.fetch_max(new_epoch, Ordering::SeqCst);
@@ -791,6 +821,33 @@ impl Node {
     }
 
     // ── the monitor ──
+
+    /// With an arbiter, the primary stops acting when its lease ends on its own
+    /// clock. The monitor renews the lease, but a renewal can block for up to
+    /// twice the witness timeout (a black-holed network), longer than the
+    /// lease: checking the end only when a renewal fails let a cut-off primary
+    /// keep acting after the arbiter had already let the standby take over.
+    /// The lease end is `sent + ttl * 3/4`, before the arbiter frees it.
+    async fn run_lease_watchdog(self: Arc<Self>) {
+        let tick =
+            (self.cfg.heartbeat / 8).clamp(Duration::from_millis(20), Duration::from_millis(100));
+        let mut interval = tokio::time::interval(tick);
+        loop {
+            interval.tick().await;
+            if self.role() != HaRole::Primary || self.switching.load(Ordering::SeqCst) {
+                continue;
+            }
+            let expired = lock(&self.lease_until).is_some_and(|t| Instant::now() >= t);
+            if expired {
+                self.set_witness(
+                    Some(false),
+                    Some("lease expired before a renewal answered".into()),
+                );
+                self.fence("the witness lease ran out before it could be renewed")
+                    .await;
+            }
+        }
+    }
 
     async fn run_monitor(self: Arc<Self>) {
         let tick =
@@ -897,9 +954,58 @@ impl Node {
     }
 
     fn set_witness(&self, ok: Option<bool>, detail: Option<String>) {
-        let mut d = lock(&self.dynamic);
-        d.witness_ok = ok;
-        d.witness_detail = detail;
+        {
+            let mut d = lock(&self.dynamic);
+            d.witness_ok = ok;
+            d.witness_detail = detail;
+        }
+        // Only a change wakes the alarm task; it never delays the caller (the
+        // lease watchdog fences right after this).
+        self.witness_seen.send_if_modified(|seen| {
+            let changed = *seen != ok;
+            *seen = ok;
+            changed
+        });
+    }
+
+    /// Raise the witness alarm when the witness stops answering, clear it when it
+    /// answers again (grid review H3; see `alarm.rs`). A standby does not consult
+    /// the witness, and its database is a copy of the active node's, so it leaves
+    /// the alarm to the node that does.
+    async fn run_witness_alarm(self: Arc<Self>) {
+        let mut seen = self.witness_seen.subscribe();
+        let kind = self.witness.kind_name().unwrap_or("witness");
+        while seen.changed().await.is_ok() {
+            let ok = *seen.borrow_and_update();
+            if self.role() == HaRole::Standby {
+                continue;
+            }
+            let rt = crate::try_rt();
+            let ws = rt.map(|rt| rt.ws_manager.as_ref());
+            let email = rt.and_then(|rt| rt.email_notifier.as_ref());
+            let result = match ok {
+                Some(false) => {
+                    let detail = lock(&self.dynamic).witness_detail.clone();
+                    let msg = super::alarm::message(&self.cfg.node_id, kind, detail.as_deref());
+                    super::alarm::raise(&self.storage, ws, email, &msg)
+                        .await
+                        .map(|raised| {
+                            if raised {
+                                tracing::error!("HA: {msg}");
+                            }
+                        })
+                }
+                Some(true) => super::alarm::clear(&self.storage, ws).await.map(|cleared| {
+                    if cleared {
+                        tracing::warn!("HA: the {kind} witness answers again; alarm cleared");
+                    }
+                }),
+                None => Ok(()),
+            };
+            if let Err(e) = result {
+                tracing::error!("HA: could not update the witness alarm: {e:#}");
+            }
+        }
     }
 
     async fn monitor_primary(self: &Arc<Self>, last_witness: &mut Instant) {

@@ -27,9 +27,12 @@ machines and watched in the web client's banner and `GET /api/v1/ha/status`.
    a licence of its own joins only as the standby).
 5. Start the primary, then the standby. The standby takes a full copy, then
    streams, and with the first heartbeat it runs with the primary's licence.
-6. Optional, recommended: a witness on a third machine,
+6. A witness on a third machine,
    `VOLTRUS_HA_SECRET=<secret> voltrus --ha-witness --bind 0.0.0.0:7902`, and
    `witness: {kind: arbiter, address: <third machine>:7902}` on both nodes.
+   Required when any tag is writable: without an arbiter such a pair refuses to
+   start (see [Choosing the witness](#choosing-the-witness-review-2026-12-07-grid-telecontrol)).
+   Recommended for read-only pairs.
 7. Point users at the active node. The pair has no shared IP of its own: use a
    load balancer, keepalived or a DNS name with a health check on
    `GET /api/v1/ha/active` (no sign-in; `200 {"active":true}` on the active
@@ -99,6 +102,7 @@ an unpaired standby D reported the licence as the reason it did not take over.
 | `sync_state: full_sync` for long | First copy or a standby that was away longer than the log holds; wait. Reads on the standby can fail meanwhile. |
 | `sync_state: error`, `sync_error` | The standby runs a different version; upgrade the standby first, then the primary. |
 | `role: fenced`, `promotion_blocked` | The node may not act: it lost its witness lease, or cannot reach peer and witness. It resumes by itself when they are back. |
+| Alarm `ha:witness` (critical) | The active node lost its witness: with an arbiter, control stops at the lease end and the standby cannot take over. Bring the witness back; the alarm clears when it answers. |
 | Both nodes active after a link failure | No witness configured: the epochs sort it out when the link heals, the loser resyncs. Configure an arbiter witness. |
 | Users must sign in again after a failover | `auth_secret` differs between the nodes. |
 | Snapshots, report files missing after failover | Files on disk (`snapshots/`, `reports/`) do not replicate, only database rows. |
@@ -127,6 +131,7 @@ ha:
     kind: arbiter          # arbiter | tcp | http
     address: 10.0.0.3:7902
     timeout_ms: 1500
+  allow_writes_without_arbiter: false   # true: start with writable tags and no arbiter (not recommended)
 ```
 
 After the first start the role is recorded in the database (`ha_node`) and the
@@ -137,7 +142,9 @@ first start: it follows a primary, otherwise it takes the active role (lower
 ## What replicates
 
 Everything in the database except the machine-bound licence activation and the
-HA bookkeeping tables: devices, tags, alarms and their history, screens, flows,
+HA bookkeeping tables (the installation id, `enterprise_installation`, does replicate,
+so a pair shares one; see
+[licensing.md › Installation-bound licences](licensing.md#installation-bound-licences-containers-and-kubernetes)): devices, tags, alarms and their history, screens, flows,
 users and settings, audit and security logs, telemetry and the tables the
 historian adds later. Tables created by a later migration are picked up
 automatically (a check every 60 s installs the capture triggers).
@@ -206,6 +213,70 @@ than the log holds (4 million changes) it takes a full sync instead.
   secret must be long and random. A configured certificate is optional; by default
   each node generates one at start.
 
+## Kubernetes
+
+The Core Helm chart (`core/deploy/helm/voltrus-scada`, `mode: pair`) runs the pair as a StatefulSet:
+`voltrus-0` starts as the primary and `voltrus-1` as the standby, each with its own volume, and the
+witness runs on a third machine.
+
+- **Routing.** With `VOLTRUS_HA_LABEL_POD=1` (the chart sets it), each node labels its own pod
+  `voltrus.io/role=active|standby` through the in-cluster API. A node that takes over also labels its
+  partner `standby`. The `voltrus` Service selects `role=active`.
+- **Moving browsers.** A node that stops being active asks its browsers to reconnect (WebSocket close
+  1012), so they move to the new active node.
+- **Licence.** The hardware fingerprint of a pod changes when it moves to another node, so use a key
+  issued with installation binding: it is bound to the installation id in the database on the pod's
+  volume, which both pods of the pair share. See
+  [licensing.md › Installation-bound licences](licensing.md#installation-bound-licences-containers-and-kubernetes).
+- **Upgrades** restart the standby, switch over, then restart the other node: `upgrade-pair.sh`, or
+  the chart's hook Job under Helm and Argo CD.
+- **Measured** (lab): 1 failed probe in about 220 during an upgrade, with a 0.3 s switchover. See
+  `core/docs/benchmarks/upgrade-availability.md`.
+
+### Choosing the witness (review 2026-12-07, grid telecontrol)
+
+* **No witness (the default) does not prevent two active nodes; it resolves them afterwards.** When the
+  pair link breaks between two healthy nodes, the standby promotes and the primary keeps acting: for the
+  partition both poll and **both write to devices** (two masters on one breaker). The epochs pick a
+  winner when the link heals and the loser's changes are discarded by a full sync. A node started this
+  way logs a warning. Any site that writes to devices (setpoints, switching, DNP3, IEC 104 commands)
+  must run `kind: arbiter`; the Kubernetes chart (`mode: pair`) does by default.
+* **A pair with writable tags and no arbiter refuses to start.** At start, with HA enabled and a
+  witness that is not `kind: arbiter` (none, `tcp` or `http`), the node counts the tags whose write
+  policy says `writable` (`data_sources.writable`). Every device write of the core goes through that
+  policy, so a pair without writable tags cannot command a device and starts as before. With one or more, the node stops with an error that names the first tags:
+  `hot standby refuses to start: 2 tag(s) are writable (breaker_cmd, sp) and the pair runs with no
+  witness. ...`. Fix it by configuring an arbiter on both nodes, or by making the tags read-only. To run
+  anyway, accepting two writers during a partition, set `ha.allow_writes_without_arbiter: true` on
+  both nodes (or the environment variable `VOLTRUS_HA_ALLOW_WRITES_WITHOUT_ARBITER=1`); the node then
+  logs a warning at every start. The check runs at start only: a tag made writable while the pair runs
+  is caught at the next restart.
+* `tcp` and `http` witnesses protect an isolated node, not a broken link between two healthy nodes.
+* **The arbiter is a single point of control loss, by design.** If the active node cannot renew its
+  lease it stops acting (fenced), and the standby cannot take over without the arbiter either: no
+  split-brain, but no control until the arbiter is back. Put the arbiter on a third machine with its own
+  power and network path, and monitor it: the active node's `witness` status in `GET /api/v1/ha/status`
+  turns `ok: false` as soon as a renewal fails (at once when the arbiter refuses connections, only at
+  the lease end when packets are dropped). The node that consults the witness (the active or fenced node)
+  then raises a **critical system alarm**, source `ha:witness` (type `event`, in the alarm list, on the
+  WebSocket and through the notification rules of `ha:witness`), and clears it when the witness answers
+  again. A `tcp` or `http` witness that stops answering raises the same alarm. A pair of arbiters or a
+  quorum is a larger design, not built.
+* **Lease timing.** The active node stops acting when its lease ends on its own clock (`3/4` of the
+  lease after the renewal was sent, before the arbiter frees it), even while a renewal is still
+  hanging on a black-holed network. Until 2026-12-07 the end was checked only when a renewal failed,
+  which can take `2 × witness.timeout_ms`: the test
+  `an_isolated_primary_stops_at_its_lease_end_even_while_a_renewal_hangs` (lease 1 s, timeout 3000 ms)
+  measured 86 of 201 samples with both nodes active before the fix and 0 of 128 after (the isolated
+  primary stopped 740 ms after the cut, the standby was active at 1017 ms).
+  The same test runs a fake Modbus device that both nodes are told to write to (a tag write to each
+  node every 25 ms) and records which node process sent each write. In three runs (2026-12-08) the
+  device saw 6 writes from the isolated primary, the last 480 / 473 / 474 ms after the cut, and 5 from
+  the standby, the first 1060 / 1088 / 1485 ms after the cut: no write of the old primary after the
+  standby's first, one change of writer. The command queue sends at most one command per device every 500 ms,
+  so the device sees about two writes a second whatever the request rate, and the gap between the
+  last write of one node and the first of the other (580 to 1011 ms) is only known to that 500 ms step.
+
 ## Operations
 
 * `GET /api/v1/ha/active` (no sign-in): 200 on the active node, 503 otherwise, for load balancers.
@@ -241,6 +312,8 @@ the numbers print as `MEASURED` lines. Ranges are over runs on the same machine.
 | Controlled switchover, asked on the primary / on the standby | 328 to 440 ms / 308 ms, 500 rows written just before it all present, no full sync afterwards |
 | Samples with both nodes reporting active at once, over every phase of the tests | 0 of 111 (lifecycle), 0 of 228 (partition with an arbiter) |
 | Partition of the node link, both nodes reaching the arbiter, 5 s | standby stays standby, `promotion_blocked` names the lease, no new epoch |
+| Primary cut off by a black hole (lease 1 s, `timeout_ms` 3000), writes seen by a fake device | old primary's last write 473 to 480 ms after the cut, the standby's first 1060 to 1485 ms; no overlap (3 runs) |
+| Arbiter stopped, `ha:witness` alarm open on the primary | 595 and 729 ms (2 runs) |
 
 The data-loss window is the replication lag at the moment of the crash, so it grows with
 `sync_interval_ms` and with the write rate, and shrinks to zero when the standby is idle

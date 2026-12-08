@@ -24,6 +24,10 @@ impl Extension for TestNode {
         "enterprise (ha test node)"
     }
 
+    fn version(&self) -> &'static str {
+        self.0.version()
+    }
+
     fn resolve_license<'a>(&'a self, storage: &'a Storage) -> BoxFuture<'a, LicenseStatus> {
         // `VOLTRUS_TEST_LICENSE=real`: the real licence check, with the machine named by
         // `VOLTRUS_TEST_MACHINE` and activation files signed by the test key (see
