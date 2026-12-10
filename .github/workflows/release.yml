@@ -198,6 +198,9 @@ jobs:
           if (-not (Test-Path core/static/index.html)) { throw 'core/static/index.html is missing: the web client has to be built first' }
           cargo build --locked --release --manifest-path enterprise/Cargo.toml --bin voltrus
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The console shows the release it ships in (this tag), with core's
+          # version beside it in Settings > About.
+          $env:VOLTRUS_RELEASE_VERSION = $env:RELEASE_TAG.TrimStart('v')
           cargo build --locked --release --manifest-path core/Cargo.toml -p voltrus-scada-native --bin voltrus-native
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force bin | Out-Null

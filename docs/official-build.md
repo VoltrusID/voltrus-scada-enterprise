@@ -46,7 +46,9 @@ plan without running any remote command; `--skip-upload` (`--build-only` in
    (`voltrus-<tag>-windows-x86_64-setup.exe`: core's Inno Setup script with this
    repo's `voltrus.exe` and core's `voltrus-native.exe`, built with MSVC on
    `windows-2025`, installed and uninstalled on the runner by core's
-   `native/scripts/station-windows.ps1`), and attaches them, with `SHA256SUMS`, to a
+   `native/scripts/station-windows.ps1`; the console is built with
+   `VOLTRUS_RELEASE_VERSION` set to the tag, so its status bar and Settings > About
+   show this release, with core's version beside it), and attaches them, with `SHA256SUMS`, to a
    GitHub release. The installer is not code-signed: SmartScreen warns before it runs.
    Started by hand (`gh workflow run release.yml --ref <branch>`) or by a pull request
    that changes the workflow or `release.sh`, the same workflow is a dry run: it builds
