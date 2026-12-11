@@ -44,15 +44,17 @@ pub const ALLOW_WRITES_WITHOUT_ARBITER_ENV: &str = "VOLTRUS_HA_ALLOW_WRITES_WITH
 /// The tags a write can go out through: every device write path of the core (the
 /// command queue for Modbus, S7, OPC UA, EtherNet/IP, MQTT, DNP3 and BACnet, and the
 /// direct Voltrus PLC write) requires the tag's write policy to say `writable`.
-/// Returns how many there are and the keys of the first few.
+/// Internal tags (source type `internal`) are left out: a write to one stores a
+/// value and reaches no device. Returns how many there are and the keys of the
+/// first few.
 fn writable_tags(c: &rusqlite::Connection) -> rusqlite::Result<(i64, Vec<String>)> {
     let count = c.query_row(
-        "SELECT COUNT(*) FROM data_sources WHERE writable != 0",
+        "SELECT COUNT(*) FROM data_sources WHERE writable != 0 AND source_type != 'internal'",
         [],
         |r| r.get(0),
     )?;
     let mut stmt =
-        c.prepare("SELECT key FROM data_sources WHERE writable != 0 ORDER BY id LIMIT 5")?;
+        c.prepare("SELECT key FROM data_sources WHERE writable != 0 AND source_type != 'internal' ORDER BY id LIMIT 5")?;
     let keys = stmt
         .query_map([], |r| r.get(0))?
         .collect::<rusqlite::Result<Vec<String>>>()?;
@@ -461,7 +463,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_tags_whose_write_policy_says_writable_count() {
+    async fn only_device_tags_whose_write_policy_says_writable_count() {
         let storage = Storage::new_in_memory().unwrap();
         storage
             .with_conn(|c| {
@@ -469,7 +471,8 @@ mod tests {
                     "INSERT INTO data_sources (key, name, min_val, max_val, warn_val, crit_val, base_val, source_type, writable)
                      VALUES ('pv', 'pv', 0, 1, 0, 0, 0, 'modbus', 0),
                             ('sp', 'sp', 0, 1, 0, 0, 0, 'modbus', 1),
-                            ('breaker', 'breaker', 0, 1, 0, 0, 0, 'dnp3', 1);",
+                            ('breaker', 'breaker', 0, 1, 0, 0, 0, 'dnp3', 1),
+                            ('line_oee', 'line_oee', 0, 100, 0, 0, 0, 'internal', 1);",
                 )?;
                 Ok(())
             })

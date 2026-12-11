@@ -599,6 +599,16 @@ async fn witness_alarms(api: &Api, n: &Node) -> Option<(usize, usize)> {
     Some((open, mine.len() - open))
 }
 
+/// The cached value of internal tag `key` on node `n` (`GET /api/v1/live`).
+async fn internal_value(api: &Api, n: &Node, key: &str) -> Option<f64> {
+    let (_, live) = api.get(n, "/api/v1/live").await?;
+    live["devices"]
+        .as_array()?
+        .iter()
+        .find(|d| d["device_id"] == "internal")?["metrics"][key]
+        .as_f64()
+}
+
 fn measured(line: String) {
     println!("MEASURED {line}");
 }
@@ -737,6 +747,53 @@ async fn config_data_failover_rejoin_and_switchover() {
             >= 1,
         "the audit stream replicates"
     );
+
+    // ── an internal tag: written on the primary, replicated, shown by the standby ──
+    let (s, created, _) = api
+        .post(
+            &a,
+            "/api/v1/data-sources",
+            json!({"key": "line_oee", "name": "Line OEE", "unit": "%", "source_type": "internal"}),
+        )
+        .await
+        .unwrap();
+    assert!(
+        (200..300).contains(&s),
+        "create internal tag: {s} {created}"
+    );
+    let oee_id = created["id"].as_i64().unwrap();
+    let (s, _, _) = api
+        .call(
+            reqwest::Method::PATCH,
+            &a,
+            &format!("/api/v1/data-sources/{oee_id}/write-policy"),
+            Some(json!({"writable": true, "write_min": 0, "write_max": 100})),
+        )
+        .await
+        .unwrap();
+    assert!((200..300).contains(&s), "write policy: {s}");
+    let (s, w, _) = api
+        .post(
+            &a,
+            &format!("/api/v1/tags/{oee_id}/write"),
+            json!({"value": 87.5}),
+        )
+        .await
+        .unwrap();
+    assert!((200..300).contains(&s), "write the internal tag: {s} {w}");
+    wait_until(
+        "the internal value on the primary",
+        Duration::from_secs(10),
+        || async { (internal_value(&api, &a, "line_oee").await == Some(87.5)).then_some(()) },
+    )
+    .await;
+    wait_until(
+        "the internal value on the standby",
+        Duration::from_secs(15),
+        || async { (internal_value(&api, &b, "line_oee").await == Some(87.5)).then_some(()) },
+    )
+    .await;
+
     wait_same(&a, &b, "databases to match").await;
 
     // ── no dual-active moment from here on ──
@@ -795,6 +852,30 @@ async fn config_data_failover_rejoin_and_switchover() {
         poller_ids(&api, &b).await.contains(&"plc1".to_string()),
         "the new primary started the device pollers"
     );
+    // The internal tag keeps its value across the takeover, and the new primary writes it.
+    assert_eq!(
+        internal_value(&api, &b, "line_oee").await,
+        Some(87.5),
+        "the internal tag's value survives the takeover"
+    );
+    let (s, w, _) = api
+        .post(
+            &b,
+            &format!("/api/v1/tags/{oee_id}/write"),
+            json!({"value": 91.0}),
+        )
+        .await
+        .unwrap();
+    assert!(
+        (200..300).contains(&s),
+        "write the internal tag on the new primary: {s} {w}"
+    );
+    wait_until(
+        "the new internal value on the new primary",
+        Duration::from_secs(10),
+        || async { (internal_value(&api, &b, "line_oee").await == Some(91.0)).then_some(()) },
+    )
+    .await;
     assert!(
         device_ids(&api, &b)
             .await

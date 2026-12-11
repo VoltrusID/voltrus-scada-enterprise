@@ -244,7 +244,9 @@ witness runs on a third machine.
 * **A pair with writable tags and no arbiter refuses to start.** At start, with HA enabled and a
   witness that is not `kind: arbiter` (none, `tcp` or `http`), the node counts the tags whose write
   policy says `writable` (`data_sources.writable`). Every device write of the core goes through that
-  policy, so a pair without writable tags cannot command a device and starts as before. With one or more, the node stops with an error that names the first tags:
+  policy, so a pair without writable tags cannot command a device and starts as before. Internal
+  tags (source type `internal`, core v0.58) are not counted: a write to one stores a value and reaches
+  no device. Their last values replicate like any table and the node that takes over loads them. With one or more, the node stops with an error that names the first tags:
   `hot standby refuses to start: 2 tag(s) are writable (breaker_cmd, sp) and the pair runs with no
   witness. ...`. Fix it by configuring an arbiter on both nodes, or by making the tags read-only. To run
   anyway, accepting two writers during a partition, set `ha.allow_writes_without_arbiter: true` on
