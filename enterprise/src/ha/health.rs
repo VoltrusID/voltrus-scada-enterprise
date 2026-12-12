@@ -1,6 +1,6 @@
 //! Health-based switchover: the active node hands over when it is alive but
 //! worse off than its standby (it lost its device connections, its database,
-//! its disk), like the per-server error state of WinCC OA's redundancy.
+//! its disk): each server's error state decides, not only whether it is alive.
 //!
 //! * **Error score** ([`Health::error`], 0 = all well): each node works out its
 //!   own every `probe_interval_ms` from
