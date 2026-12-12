@@ -224,6 +224,13 @@ fn operator() -> Router<AppState> {
 
 fn admin() -> Router<AppState> {
     Router::new()
+        // InTouch window conversion: a zipped application, preview or import.
+        .route(
+            "/api/v1/import/intouch-screens",
+            post(crate::intouch_screens::handlers::import_screens).layer(
+                axum::extract::DefaultBodyLimit::max(crate::intouch_screens::handlers::MAX_UPLOAD),
+            ),
+        )
         .route("/api/v1/ha/force-sync", post(ha::ha_api::force_sync))
         .route(
             "/api/v1/ha/force-failover",

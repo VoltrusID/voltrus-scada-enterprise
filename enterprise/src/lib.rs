@@ -3,7 +3,8 @@
 //! Plugs into the open core through [`voltrus::edition::Extension`]: licensing,
 //! SSO, 21 CFR Part 11, IEC 62443 audit mode, hot standby, multi-site hub, RTSP
 //! video, white-label branding, scheduled PDF reports, Telegram/WhatsApp alarms and
-//! the push relay connection for the phone app, and Voltrus Energy (PLN bill shadowing).
+//! the push relay connection for the phone app, Voltrus Energy (PLN bill shadowing)
+//! and the InTouch window converter.
 //!
 //! The official `voltrus` binary is this crate's `main`, which passes
 //! [`Enterprise`] to `voltrus::run`.
@@ -20,6 +21,7 @@ pub mod compliance;
 pub mod energy;
 pub mod ha;
 pub mod hub;
+pub mod intouch_screens;
 pub mod licensing;
 pub mod mobile;
 pub mod reports;
@@ -66,14 +68,22 @@ impl Extension for Enterprise {
     }
 
     fn cli_help(&self) -> &'static str {
-        static HELP: std::sync::LazyLock<String> =
-            std::sync::LazyLock::new(|| format!("{}{}", licensing::cli::HELP, ha::witness::HELP));
+        static HELP: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+            format!(
+                "{}{}{}",
+                licensing::cli::HELP,
+                ha::witness::HELP,
+                intouch_screens::cli::HELP
+            )
+        });
         HELP.as_str()
     }
 
     fn handle_cli<'a>(&'a self, args: &'a [String]) -> BoxFuture<'a, bool> {
         Box::pin(async move {
-            ha::witness::handle_cli(args).await || licensing::cli::handle(args).await
+            ha::witness::handle_cli(args).await
+                || licensing::cli::handle(args).await
+                || intouch_screens::cli::handle(args).await
         })
     }
 

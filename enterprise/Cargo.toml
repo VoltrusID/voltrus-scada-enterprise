@@ -3,7 +3,7 @@
 
 [package]
 name = "voltrus-enterprise"
-version = "0.71.0"
+version = "0.72.0"
 edition = "2024"
 license-file = "LICENSE"
 publish = false
@@ -81,6 +81,8 @@ rustls-native-certs = "0.8"
 axum-extra = { version = "=0.10.3", features = ["cookie"] }
 url = "2"
 serde_yaml_neo = "0.11"
+# InTouch window conversion: zipped application folders.
+zip = { version = "9.1", default-features = false, features = ["deflate", "deflate64", "bzip2", "lzma", "xz", "ppmd"] }
 # Hot standby: the node link (TLS 1.3 with the ring provider, like reqwest above) and
 # the change feed over the same SQLite the core links.
 rusqlite = { version = "=0.43.0", features = ["bundled"] }
