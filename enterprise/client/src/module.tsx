@@ -10,6 +10,7 @@ import { CompliancePanel, ESignaturesTab } from './panels/CompliancePanel'
 import { EnergyPanel } from './panels/EnergyPanel'
 import { EnergyOrdersPanel } from './panels/EnergyOrdersPanel'
 import { HubManager } from './panels/HubManager'
+import { InTouchScreensPanel } from './panels/InTouchScreensPanel'
 import { LicensePanel } from './panels/LicensePanel'
 import { LoginProviders } from './panels/LoginProviders'
 import { ReportManager } from './panels/ReportManager'
@@ -63,6 +64,12 @@ const ENERGY_ORDER_PATHS = (
     <path d="M16 7l-2 5h3l-2 5" />
   </>
 )
+const INTOUCH_PATHS = (
+  <>
+    <rect x="2" y="4" width="20" height="14" rx="2" /><path d="M8 22h8M12 18v4" />
+    <path d="M7 11h6m-2-3 3 3-3 3" />
+  </>
+)
 const COMPLIANCE_PATHS = (
   <>
     <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /><polyline points="9 12 11 14 15 10" />
@@ -77,6 +84,15 @@ const enterprise: EnterpriseClientModule = {
         <FeatureGate flag="multi_site" tier="Integrator" title="Multi-Site Hub" icon={svg(HUB_PATHS, 28)}
           description="Connect and manage multiple Voltrus instances from a single dashboard.">
           <HubManager onClose={onClose} embedded />
+        </FeatureGate>
+      ),
+    },
+    {
+      id: 'intouch-screens', label: 'InTouch windows', group: 'Data', admin: true, icon: svg(INTOUCH_PATHS),
+      render: () => (
+        <FeatureGate flag="pdf_reporting" tier="Integrator" title="InTouch window conversion" icon={svg(INTOUCH_PATHS, 28)}
+          description="Convert InTouch windows into Voltrus screens, with a migration report. The tag import stays free.">
+          <InTouchScreensPanel />
         </FeatureGate>
       ),
     },
