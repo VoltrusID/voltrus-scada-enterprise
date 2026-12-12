@@ -2146,3 +2146,122 @@ async fn changelog_overhead_on_telemetry_inserts() {
             .unwrap();
     }
 }
+
+/// Health-based switchover (`ha/health.rs`): both nodes of a test pair reach the
+/// same devices, so each node's error score comes from a file
+/// (`VOLTRUS_HA_TEST_HEALTH_FILE`, test nodes only). The standby must take over
+/// only when the primary is worse by the margin for the whole hold time, never
+/// when both are degraded alike or the primary's link flaps, and not hand back
+/// within the hold-down.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn health_switchover_holds_ignores_flapping_and_both_degraded_and_never_hands_back_early() {
+    let _serial = SERIAL.lock().await;
+    let root = tempfile::tempdir().unwrap();
+    let mut a = Node::new(root.path(), "node-a", "primary", String::new());
+    let mut b = Node::new(
+        root.path(),
+        "node-b",
+        "standby",
+        format!("127.0.0.1:{}", a.ha),
+    );
+    a.peer = format!("127.0.0.1:{}", b.ha);
+    let health = "  health:\n    margin: 30\n    hold_secs: 3\n    hold_down_secs: 20\n    probe_interval_ms: 250\n";
+    let score = |n: &Node, e: u32| std::fs::write(n.dir.join("health"), e.to_string()).unwrap();
+    for n in [&mut a, &mut b] {
+        n.ha_extra = health.into();
+        let file = n.dir.join("health").display().to_string();
+        n.env.push(("VOLTRUS_HA_TEST_HEALTH_FILE", file));
+    }
+    score(&a, 0);
+    score(&b, 0);
+
+    seed_admin(&a.db()).await;
+    a.start();
+    wait_up(&a).await;
+    let api = Api::login(&a).await;
+    wait_role(&api, &a, "primary", Duration::from_secs(30)).await;
+    b.start();
+    wait_up(&b).await;
+    wait_streaming(&api, &b).await;
+    // Both see each other's score.
+    wait_until("scores exchanged", Duration::from_secs(10), || async {
+        api.status(&b)
+            .await
+            .filter(|s| s["health"]["peer"]["error"] == 0 && s["health"]["own"]["error"] == 0)
+    })
+    .await;
+    sleep(Duration::from_secs(4)).await; // past the first hold
+
+    let still_primary = |what: &'static str| {
+        let api = &api;
+        let a = &a;
+        async move {
+            let s = api.status(a).await.expect("status of node-a");
+            assert!(
+                is_active(&s) && role_of(&s) == "primary",
+                "{what}: node-a must stay primary: {s}"
+            );
+        }
+    };
+
+    // ── both degraded alike: the PLC is off for both ──
+    score(&a, 100);
+    score(&b, 100);
+    sleep(Duration::from_secs(8)).await;
+    still_primary("both degraded").await;
+    measured("both nodes at error 100 for 8 s: no switchover".into());
+
+    // ── the primary's device link flaps: down 1.5 s, up 1 s, for 15 s ──
+    score(&b, 0);
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_secs(15) {
+        score(&a, 100);
+        sleep(Duration::from_millis(1500)).await;
+        score(&a, 0);
+        sleep(Duration::from_millis(1000)).await;
+    }
+    still_primary("flapping link").await;
+    measured("primary flapping 100/0 (1.5 s / 1 s) for 15 s with a 3 s hold: no switchover".into());
+
+    // ── the primary loses its devices for good ──
+    let lost = Instant::now();
+    score(&a, 100);
+    let sb = wait_role(&api, &b, "primary", Duration::from_secs(20)).await;
+    let took = lost.elapsed();
+    assert!(
+        sb["failover_reason"]
+            .as_str()
+            .unwrap_or("")
+            .starts_with("health:"),
+        "reason: {}",
+        sb["failover_reason"]
+    );
+    assert!(
+        took >= Duration::from_secs(3),
+        "not before the hold: {took:?}"
+    );
+    wait_role(&api, &a, "standby", Duration::from_secs(20)).await;
+    measured(format!(
+        "primary at error 100, standby at 0: switchover complete {} ms after the change (hold 3 s)",
+        took.as_millis()
+    ));
+
+    // ── hold-down: the new primary does worse at once; no hand back for 20 s ──
+    let switched = Instant::now();
+    score(&a, 0);
+    score(&b, 100);
+    sleep(Duration::from_secs(12)).await;
+    let sa = api.status(&a).await.unwrap();
+    assert_eq!(
+        role_of(&sa),
+        "standby",
+        "no hand back inside the hold-down: {sa}"
+    );
+    assert!(sa["health"]["quiet_for_ms"].as_u64().unwrap() > 0);
+    // Once the hold-down is over it hands back.
+    wait_role(&api, &a, "primary", Duration::from_secs(25)).await;
+    measured(format!(
+        "hand back only after the 20 s hold-down: {} ms after the first switchover",
+        switched.elapsed().as_millis()
+    ));
+}

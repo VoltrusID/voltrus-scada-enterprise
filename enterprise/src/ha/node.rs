@@ -133,6 +133,12 @@ pub struct Node {
     /// Whether the witness answered at the last check (`None`: not checked yet).
     /// Raises and clears the witness alarm (`run_witness_alarm`).
     witness_seen: watch::Sender<Option<bool>>,
+    /// Health-based switchover (`super::health`).
+    pub(super) health_cfg: super::health::HealthConfig,
+    own_health: Mutex<Option<(super::health::Health, Instant)>>,
+    peer_health_seen: Mutex<Option<(super::health::Health, Instant)>>,
+    arbiter: Mutex<super::health::Arbiter>,
+    health_switching: AtomicBool,
 }
 
 /// Where a node stands when it starts.
@@ -185,6 +191,7 @@ impl Node {
             );
         }
         let now = Instant::now();
+        let health_cfg = super::health::HealthConfig::load();
         let dynamic = Dyn {
             role_since: Some(now),
             needs_full_sync: record.needs_full_sync,
@@ -215,6 +222,11 @@ impl Node {
             inbound: Arc::new(Semaphore::new(16)),
             switching: AtomicBool::new(false),
             witness_seen: watch::channel(None).0,
+            arbiter: Mutex::new(super::health::Arbiter::new(&health_cfg, now)),
+            health_cfg,
+            own_health: Mutex::new(None),
+            peer_health_seen: Mutex::new(None),
+            health_switching: AtomicBool::new(false),
         }))
     }
 
@@ -227,7 +239,10 @@ impl Node {
     }
 
     pub(super) fn set_role(&self, role: HaRole) {
-        self.role.store(role_to_u8(role), Ordering::SeqCst);
+        let before = role_from_u8(self.role.swap(role_to_u8(role), Ordering::SeqCst));
+        if before != role {
+            lock(&self.arbiter).role_changed(Instant::now());
+        }
         lock(&self.dynamic).role_since = Some(Instant::now());
         self.role_tx.send_modify(|g| *g += 1);
     }
@@ -254,6 +269,9 @@ impl Node {
         }
         tokio::spawn(self.clone().run_connector());
         tokio::spawn(self.clone().run_monitor());
+        if self.health_cfg.enabled {
+            tokio::spawn(self.clone().run_health());
+        }
         tracing::info!(
             "HA node {} started as {:?} at epoch {} (peer {}, failover after {} ms)",
             self.cfg.node_id,
@@ -926,6 +944,7 @@ impl Node {
             d.primary_contact.unwrap_or(self.started).elapsed()
         };
         if silent < timeout {
+            self.check_health();
             return;
         }
         // The primary may be alive and this node merely not linked to it yet (a link
@@ -950,6 +969,150 @@ impl Node {
                 let mut d = lock(&self.dynamic);
                 d.promotion_blocked.get_or_insert_with(|| format!("{e:#}"));
             }
+        }
+    }
+
+    // ── health-based switchover (super::health) ──
+
+    /// This node's latest health score, for the heartbeat.
+    pub(super) fn own_health(&self) -> Option<super::health::Health> {
+        if !self.health_cfg.enabled {
+            return None;
+        }
+        lock(&self.own_health)
+            .filter(|(_, at)| at.elapsed() < self.health_cfg.stale_after())
+            .map(|(h, _)| h)
+    }
+
+    /// The partner sent its score.
+    pub(super) fn peer_health(&self, h: Option<super::health::Health>) {
+        if let Some(h) = h {
+            *lock(&self.peer_health_seen) = Some((h, Instant::now()));
+        }
+    }
+
+    fn fresh_peer_health(&self) -> Option<super::health::Health> {
+        lock(&self.peer_health_seen)
+            .filter(|(_, at)| at.elapsed() < self.health_cfg.stale_after())
+            .map(|(h, _)| h)
+    }
+
+    /// Measure this node's health every `probe_interval_ms`.
+    async fn run_health(self: Arc<Self>) {
+        let cfg = self.health_cfg.clone();
+        let every = Duration::from_millis(cfg.probe_interval_ms);
+        let probe_timeout = Duration::from_millis(cfg.probe_timeout_ms);
+        let mut endpoints: Vec<String> = Vec::new();
+        let mut endpoints_at: Option<Instant> = None;
+        let mut interval = tokio::time::interval(every);
+        let mut last_error: Option<u32> = None;
+        loop {
+            interval.tick().await;
+            let health = match super::health::test_override() {
+                Some(h) => h,
+                None => {
+                    if endpoints_at.is_none_or(|t| t.elapsed() > Duration::from_secs(30)) {
+                        endpoints = super::health::device_endpoints(&self.storage).await;
+                        endpoints_at = Some(Instant::now());
+                    }
+                    let up = super::health::reachable(&endpoints, probe_timeout).await;
+                    let read_ok = self
+                        .storage
+                        .with_conn(|c| {
+                            c.query_row("SELECT 1", [], |r| r.get::<_, i64>(0))
+                                .map_err(anyhow::Error::from)
+                        })
+                        .await
+                        .is_ok();
+                    let writes_failing = self.role() == HaRole::Primary
+                        && voltrus::history_buffer::stats().queued_rows > 0;
+                    let db = std::path::PathBuf::from(self.storage.db_path());
+                    let disk_low = tokio::task::spawn_blocking(move || {
+                        super::health::disk_low(&db, cfg.disk_min_free_pct)
+                    })
+                    .await
+                    .unwrap_or(false);
+                    super::health::score(
+                        &cfg,
+                        up,
+                        endpoints.len() as u32,
+                        read_ok && !writes_failing,
+                        disk_low,
+                    )
+                }
+            };
+            if last_error != Some(health.error) {
+                tracing::info!(
+                    "HA health: error score {} (devices {}/{} reachable, database {}, disk {})",
+                    health.error,
+                    health.devices_up,
+                    health.devices,
+                    if health.storage_ok { "ok" } else { "failing" },
+                    if health.disk_low { "low" } else { "ok" }
+                );
+                last_error = Some(health.error);
+            }
+            *lock(&self.own_health) = Some((health, Instant::now()));
+        }
+    }
+
+    /// Standby, primary alive: hand over when the primary has been worse by
+    /// the margin for the hold time, through the same controlled switchover as
+    /// an operator's `force-failover`.
+    fn check_health(self: &Arc<Self>) {
+        if !self.health_cfg.enabled || self.health_switching.load(Ordering::SeqCst) {
+            return;
+        }
+        let verdict = {
+            let own = self.own_health();
+            let peer = self.fresh_peer_health();
+            lock(&self.arbiter).step(Instant::now(), own, peer)
+        };
+        let super::health::Verdict::Switch(reason) = verdict else {
+            return;
+        };
+        if lock(&self.dynamic).needs_full_sync {
+            return; // an incomplete copy never takes over on health
+        }
+        self.health_switching.store(true, Ordering::SeqCst);
+        tracing::warn!("HA: {reason}; asking the primary to hand over");
+        let node = self.clone();
+        tokio::spawn(async move {
+            match node.force_failover(false, Duration::from_secs(30)).await {
+                Ok(t) => {
+                    tracing::warn!("HA: health switchover complete in {} ms", t.duration_ms);
+                    {
+                        let mut d = lock(&node.dynamic);
+                        d.failover_reason = Some(reason.clone());
+                    }
+                    let r = reason.clone();
+                    let _ = node
+                        .update_record(move |rec| rec.last_failover_reason = Some(r))
+                        .await;
+                    node.audit("ha_health_switchover", &reason).await;
+                }
+                Err(e) => tracing::warn!("HA: health switchover did not happen: {e:#}"),
+            }
+            // Whatever happened, wait a hold-down before trying again.
+            lock(&node.arbiter).role_changed(Instant::now());
+            node.health_switching.store(false, Ordering::SeqCst);
+        });
+    }
+
+    fn health_status(&self) -> super::HealthStatus {
+        let a = lock(&self.arbiter);
+        let now = Instant::now();
+        super::HealthStatus {
+            enabled: self.health_cfg.enabled,
+            own: self.own_health(),
+            peer: self.fresh_peer_health(),
+            margin: self.health_cfg.margin,
+            hold_secs: self.health_cfg.hold_secs,
+            hold_down_secs: self.health_cfg.hold_down_secs,
+            worse_for_ms: a
+                .worse_since()
+                .map(|t| now.saturating_duration_since(t).as_millis() as u64),
+            quiet_for_ms: a.quiet_until().saturating_duration_since(now).as_millis() as u64,
         }
     }
 
@@ -1175,6 +1338,7 @@ impl Node {
             last_full_sync: d.last_full_sync.clone(),
             link_auth_failures: super::link::auth_failures(),
             license: Some(crate::licensing::pair::share_status()),
+            health: Some(self.health_status()),
         }
     }
 

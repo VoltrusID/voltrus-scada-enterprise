@@ -213,6 +213,66 @@ than the log holds (4 million changes) it takes a full sync instead.
   secret must be long and random. A configured certificate is optional; by default
   each node generates one at start.
 
+## Health-based switchover
+
+A primary that is alive but worse off than its standby hands over, like the
+per-server error state of WinCC OA's redundancy. Code: `enterprise/src/ha/health.rs`.
+
+* **Error score**, 0 = all well, worked out by each node every
+  `probe_interval_ms` (2 s):
+  - devices: `weight_devices` (100) × the share of configured devices it cannot
+    reach. Both nodes check the same endpoints the same way, a TCP connect to each
+    Modbus, S7, EtherNet/IP and OPC UA device (other protocols are not counted). A
+    device that is off counts against both nodes; a node whose field network is
+    cut counts against that node alone;
+  - database: `weight_storage` (100) when a read fails, or on the active node
+    while the historian's writes fail (samples queued);
+  - disk: `weight_disk` (30) when the database's volume has less than
+    `disk_min_free_pct` (5 %) free.
+* The scores travel with the heartbeats. `GET /api/v1/ha/status` shows both
+  under `health` (`own`, `peer`), with the standby's hold (`worse_for_ms`) and the
+  hold-down left (`quiet_for_ms`).
+* **Decision, on the standby:** the primary's score must exceed its own by at
+  least `margin` without a break for `hold_secs`. Then the standby asks for the
+  controlled switchover that `POST /api/v1/ha/force-failover` runs (no data loss).
+  `failover_reason` starts with `health:` and names both scores; the audit trail
+  gets `ha_health_switchover`.
+* **No flapping:**
+  - the hold resets as soon as the margin is not met, so a device link that keeps
+    coming back never triggers;
+  - nodes degraded alike stay as they are;
+  - no health switchover happens within `hold_down_secs` of any role change of
+    the node, so a pair does not hand back and forth;
+  - a standby without a complete copy never takes over on health;
+  - a score older than about three probe intervals is not used.
+
+```yaml
+ha:
+  health:
+    enabled: true          # default; false = liveness-only failover as before 0.62
+    margin: 30
+    hold_secs: 10
+    hold_down_secs: 300
+    probe_interval_ms: 2000
+    probe_timeout_ms: 1000
+    weight_devices: 100
+    weight_storage: 100
+    weight_disk: 30
+    disk_min_free_pct: 5
+```
+
+Verified with `health_switchover_holds_ignores_flapping_and_both_degraded_and_never_hands_back_early`
+(`enterprise/tests/ha_pair.rs`). Both nodes run on one host and reach the same devices,
+so the test sets each node's score through a file (test nodes only). The test used
+margin 30, hold 3 s, hold-down 20 s and probes every 250 ms, on 2026-12-12:
+
+| Case | Result |
+|---|---|
+| Both nodes at 100 for 8 s | No switchover |
+| Primary flapping 100/0 (1.5 s / 1 s) for 15 s, standby at 0 | No switchover |
+| Primary at 100, standby at 0 | Switchover complete 3.7 s after the change |
+| The new primary at once worse (100 against 0) | No hand back inside the hold-down; handed back 20.3 s after the first switchover, when the hold-down ended |
+
 ## Kubernetes
 
 The Core Helm chart (`core/deploy/helm/voltrus-scada`, `mode: pair`) runs the pair as a StatefulSet:
