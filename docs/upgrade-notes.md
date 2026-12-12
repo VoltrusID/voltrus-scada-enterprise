@@ -3,6 +3,25 @@
 Changes in behaviour of the Enterprise add-on that can need action when
 upgrading. Core changes are in `core/docs/upgrade-notes.md`. Newest first.
 
+## v0.67.1
+
+Nothing needs action. An automatic takeover raises an alarm on the new primary,
+so it is noticed when nobody watches the hot standby banner:
+
+* Source `ha:takeover`, severity **warning**, type `event`; the text is
+  "Hot standby: node <id> took over as primary (<failover_reason>)". It shows in
+  the alarm list and history, goes through the notification rules of
+  `ha:takeover`, and an operator acknowledges it (which also resolves it).
+* Raised after a **health switchover** and after a **crash failover** (the
+  primary stopped answering). Not after a switchover an operator asked for
+  (`POST /api/v1/ha/force-failover`): the operator knows, and the audit trail has it.
+* Stored through the durable alarm path (one transaction, synced to disk)
+  before clients and notification rules hear of it; it replicates to the
+  standby and survives a restart.
+* Why warning: control keeps running on the new primary and the alarm asks an
+  operator to look at the old one. The witness alarm (`ha:witness`) stays
+  critical because there control stops.
+
 ## v0.63.1
 
 Health-based switchover of hot standby pairs (new in 0.62.0,

@@ -2264,4 +2264,125 @@ async fn health_switchover_holds_ignores_flapping_and_both_degraded_and_never_ha
         "hand back only after the 20 s hold-down: {} ms after the first switchover",
         switched.elapsed().as_millis()
     ));
+
+    // ── the takeover alarm ──
+    // Both health switchovers raised one on the node that took over, with the
+    // failover reason, as a warning event alarm; each replicated to the partner.
+    let takeovers = |n: &Node| {
+        scalar(
+            &n.db(),
+            "SELECT COUNT(*) FROM alarms WHERE source_key = 'ha:takeover'",
+        )
+    };
+    wait_until(
+        "two takeover alarms on A",
+        Duration::from_secs(10),
+        || async { (takeovers(&a) == Some(2)).then_some(()) },
+    )
+    .await;
+    wait_until("and replicated to B", Duration::from_secs(10), || async {
+        (takeovers(&b) == Some(2)).then_some(())
+    })
+    .await;
+    let (_, alarms) = api
+        .get(&a, "/api/v1/alarms?status=all&limit=100")
+        .await
+        .unwrap();
+    let mine: Vec<&Value> = alarms
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|al| al["source_key"] == "ha:takeover")
+        .collect();
+    assert_eq!(mine.len(), 2, "both in the alarm list: {alarms}");
+    for al in &mine {
+        assert_eq!(al["severity"], "warning");
+        let msg = al["message"].as_str().unwrap();
+        assert!(
+            msg.contains("took over as primary (health: the primary's error score 100"),
+            "{msg}"
+        );
+    }
+    let sa = api.status(&a).await.unwrap();
+    let newest = mine
+        .iter()
+        .max_by_key(|al| al["id"].as_i64().unwrap())
+        .unwrap();
+    assert!(
+        newest["message"]
+            .as_str()
+            .unwrap()
+            .contains(sa["failover_reason"].as_str().unwrap()),
+        "the same text as failover_reason"
+    );
+
+    // A switchover an operator asks for raises none.
+    let (s, v, _) = api
+        .post(&a, "/api/v1/ha/force-failover?wait_secs=30", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(s, 200, "operator switchover: {v}");
+    wait_role(&api, &b, "primary", Duration::from_secs(20)).await;
+    sleep(Duration::from_secs(2)).await;
+    assert_eq!(
+        takeovers(&b),
+        Some(2),
+        "no alarm for an operator switchover"
+    );
+
+    // A crash failover raises one, with its reason.
+    b.kill();
+    let pa = wait_role(&api, &a, "primary", Duration::from_secs(20)).await;
+    wait_until(
+        "the crash takeover alarm",
+        Duration::from_secs(10),
+        || async { (takeovers(&a) == Some(3)).then_some(()) },
+    )
+    .await;
+    let crash_msg: String = ro(&a.db())
+        .unwrap()
+        .query_row(
+            "SELECT message FROM alarms WHERE source_key = 'ha:takeover' ORDER BY id DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        crash_msg.contains("no answer from the primary"),
+        "{crash_msg}"
+    );
+    assert!(crash_msg.contains(pa["failover_reason"].as_str().unwrap()));
+    measured(format!("crash failover alarm: {crash_msg}"));
+
+    // It survives a restart of the node, and an operator acknowledges it.
+    a.kill();
+    a.start();
+    wait_up(&a).await;
+    let api = Api::login(&a).await;
+    assert_eq!(takeovers(&a), Some(3), "alarms survive the restart");
+    let id: i64 = ro(&a.db())
+        .unwrap()
+        .query_row(
+            "SELECT id FROM alarms WHERE source_key = 'ha:takeover' ORDER BY id DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    wait_role(&api, &a, "primary", Duration::from_secs(30)).await;
+    let (s, v, _) = api
+        .post(&a, &format!("/api/v1/alarms/{id}/acknowledge"), json!({}))
+        .await
+        .unwrap();
+    assert!((200..300).contains(&s), "acknowledge: {s} {v}");
+    let acked = scalar(
+        &a.db(),
+        &format!(
+            "SELECT COUNT(*) FROM alarms WHERE id = {id} AND acknowledged_at IS NOT NULL AND resolved_at IS NOT NULL"
+        ),
+    );
+    assert_eq!(
+        acked,
+        Some(1),
+        "acknowledged, and the event alarm resolved with it"
+    );
 }

@@ -957,8 +957,11 @@ impl Node {
             return;
         }
         let reason = format!("no answer from the primary for {} ms", silent.as_millis());
-        match self.promote(Promote::Auto(reason)).await {
-            Ok(t) => tracing::warn!("HA: failover complete in {} ms", t.duration_ms),
+        match self.promote(Promote::Auto(reason.clone())).await {
+            Ok(t) => {
+                tracing::warn!("HA: failover complete in {} ms", t.duration_ms);
+                self.spawn_takeover_alarm(reason);
+            }
             Err(e) => {
                 if warned_at.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
                     tracing::warn!(
@@ -1090,12 +1093,31 @@ impl Node {
                         .update_record(move |rec| rec.last_failover_reason = Some(r))
                         .await;
                     node.audit("ha_health_switchover", &reason).await;
+                    node.spawn_takeover_alarm(reason.clone());
                 }
                 Err(e) => tracing::warn!("HA: health switchover did not happen: {e:#}"),
             }
             // Whatever happened, wait a hold-down before trying again.
             lock(&node.arbiter).role_changed(Instant::now());
             node.health_switching.store(false, Ordering::SeqCst);
+        });
+    }
+
+    /// Raise the takeover alarm (`alarm::raise_takeover`) after an automatic
+    /// takeover: a crash failover or a health switchover. A switchover an
+    /// operator asked for raises none: the operator knows, and the audit trail
+    /// has it.
+    fn spawn_takeover_alarm(self: &Arc<Self>, reason: String) {
+        let node = self.clone();
+        tokio::spawn(async move {
+            let rt = crate::try_rt();
+            let ws = rt.map(|rt| rt.ws_manager.as_ref());
+            let email = rt.and_then(|rt| rt.email_notifier.as_ref());
+            let msg = super::alarm::takeover_message(&node.cfg.node_id, &reason);
+            match super::alarm::raise_takeover(&node.storage, ws, email, &msg).await {
+                Ok(id) => tracing::warn!("HA: takeover alarm {id} raised: {msg}"),
+                Err(e) => tracing::error!("HA: the takeover alarm could not be stored: {e:#}"),
+            }
         });
     }
 
