@@ -114,6 +114,99 @@ pub async fn clear(storage: &Storage, ws: Option<&WsManager>) -> Result<bool> {
     Ok(!changes.is_empty())
 }
 
+// ── Takeover alarm ──
+
+/// Source key of the alarm a node raises when it took over automatically.
+pub const TAKEOVER_ALARM_KEY: &str = "ha:takeover";
+/// A takeover keeps control running on the new primary; the alarm asks an
+/// operator to look at the old one. Like the security alarm (the system
+/// acted, nothing stopped): warning. The witness alarm is critical because
+/// control stops.
+pub const TAKEOVER_SEVERITY: &str = "warning";
+
+/// The alarm text: the node and the same reason as `failover_reason`.
+pub fn takeover_message(node_id: &str, reason: &str) -> String {
+    format!("Hot standby: node {node_id} took over as primary ({reason})")
+}
+
+/// Raise the takeover alarm on the new primary: stored through the durable
+/// alarm path (one transaction, synced to disk) before clients and
+/// notification rules hear of it. An `event` alarm: an operator acknowledges
+/// it, which also resolves it. A database that refuses the write is tried
+/// again for a minute. The row replicates to the standby with the table.
+pub async fn raise_takeover(
+    storage: &Storage,
+    ws: Option<&WsManager>,
+    email: Option<&EmailNotifier>,
+    message: &str,
+) -> Result<i64> {
+    let alarm = voltrus::alarm_cycle::PendingAlarm {
+        source_key: TAKEOVER_ALARM_KEY.into(),
+        source_name: "Hot standby".into(),
+        severity: TAKEOVER_SEVERITY.into(),
+        alarm_type: "event".into(),
+        value: 0.0,
+        threshold: 0.0,
+        deadband: 0.0,
+        message: message.to_string(),
+        triggered_at: voltrus::timeutil::now_secs(),
+    };
+    let mut attempt = 0;
+    let id = loop {
+        match storage
+            .insert_pending_alarms(std::slice::from_ref(&alarm), None)
+            .await
+        {
+            Ok(ids) => break ids.first().copied().unwrap_or(0),
+            Err(e) if attempt < 60 => {
+                attempt += 1;
+                if attempt == 1 {
+                    tracing::warn!("HA: storing the takeover alarm failed ({e:#}); trying again");
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+            Err(e) => return Err(e),
+        }
+    };
+    if let Some(ws) = ws {
+        ws.broadcast_alarm(voltrus::ws_types::ServerMessage::Alarm {
+            alarm_id: id,
+            tag_id: TAKEOVER_ALARM_KEY.to_string(),
+            severity: TAKEOVER_SEVERITY.into(),
+            message: message.to_string(),
+            value: 0.0,
+            ts: alarm.triggered_at,
+        });
+    }
+    let record = voltrus::models::Alarm {
+        id,
+        source_key: TAKEOVER_ALARM_KEY.to_string(),
+        source_name: "Hot standby".into(),
+        severity: TAKEOVER_SEVERITY.into(),
+        priority: TAKEOVER_SEVERITY.into(),
+        value: 0.0,
+        threshold: 0.0,
+        message: message.to_string(),
+        triggered_at: alarm.triggered_at,
+        resolved_at: None,
+        acknowledged_at: None,
+        acknowledged_by: None,
+        cooldown_until: None,
+        shelved_until: None,
+        shelved_by: None,
+        shelved_reason: None,
+        deadband: 0.0,
+        state: "active".into(),
+        alarm_type: "event".into(),
+    };
+    let storage = storage.clone();
+    let email = email.cloned();
+    tokio::spawn(async move {
+        voltrus::notification::dispatch_alarm_notifications(storage, &record, email).await;
+    });
+    Ok(id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

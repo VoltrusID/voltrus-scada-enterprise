@@ -102,6 +102,7 @@ an unpaired standby D reported the licence as the reason it did not take over.
 | `sync_state: full_sync` for long | First copy or a standby that was away longer than the log holds; wait. Reads on the standby can fail meanwhile. |
 | `sync_state: error`, `sync_error` | The standby runs a different version; upgrade the standby first, then the primary. |
 | `role: fenced`, `promotion_blocked` | The node may not act: it lost its witness lease, or cannot reach peer and witness. It resumes by itself when they are back. |
+| Alarm `ha:takeover` (warning) | This node took over automatically (health switchover or crash failover); the reason is in the text. Look at the other node (its devices, database, disk or process), then acknowledge. |
 | Alarm `ha:witness` (critical) | The active node lost its witness: with an arbiter, control stops at the lease end and the standby cannot take over. Bring the witness back; the alarm clears when it answers. |
 | Both nodes active after a link failure | No witness configured: the epochs sort it out when the link heals, the loser resyncs. Configure an arbiter witness. |
 | Users must sign in again after a failover | `auth_secret` differs between the nodes. |
@@ -314,7 +315,9 @@ What the operator sees on the new primary:
   switchover").
 - The log line `HA: health switchover complete in … ms`.
 
-No alarm is raised for a health switchover.
+Since 0.67.1 the new primary also raises a **takeover alarm** (`ha:takeover`, warning,
+acknowledgeable) with the same text, after a health switchover or a crash failover; a
+switchover an operator asks for raises none (the run above was before 0.67.1).
 
 ![The new primary's banner after a health switchover](../images/ha-health-took-over.png)
 
