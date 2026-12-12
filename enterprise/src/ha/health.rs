@@ -72,11 +72,17 @@ impl Default for HealthConfig {
 
 impl HealthConfig {
     /// `ha.health` from the config file text; defaults when absent or invalid.
-    pub fn from_yaml(yaml: &str) -> Self {
+    /// `install_default` is `enabled` when the file does not set
+    /// `ha.health.enabled` (see [`install_default`]).
+    pub fn from_yaml_with(yaml: &str, install_default: bool) -> Self {
         let parsed = serde_yaml_neo::from_str::<serde_yaml_neo::Value>(yaml)
             .ok()
             .and_then(|v| v.get("ha")?.get("health").cloned());
-        match parsed {
+        let explicit = parsed
+            .as_ref()
+            .and_then(|h| h.get("enabled"))
+            .and_then(|e| e.as_bool());
+        let mut cfg = match parsed {
             None => Self::default(),
             Some(v) => match serde_yaml_neo::from_value::<Self>(v) {
                 Ok(c) => c.clamped(),
@@ -85,7 +91,14 @@ impl HealthConfig {
                     Self::default()
                 }
             },
-        }
+        };
+        cfg.enabled = explicit.unwrap_or(install_default);
+        cfg
+    }
+
+    /// As [`Self::from_yaml_with`] for a new install (health switchover on).
+    pub fn from_yaml(yaml: &str) -> Self {
+        Self::from_yaml_with(yaml, true)
     }
 
     /// From the config file the core server loaded (its first argument, or
@@ -95,9 +108,22 @@ impl HealthConfig {
             .nth(1)
             .filter(|a| !a.starts_with('-'))
             .unwrap_or_else(|| "config.yaml".to_string());
-        std::fs::read_to_string(path)
-            .map(|y| Self::from_yaml(&y))
-            .unwrap_or_default()
+        let default = install_default();
+        let mut cfg = std::fs::read_to_string(path)
+            .map(|y| Self::from_yaml_with(&y, default))
+            .unwrap_or_else(|_| Self {
+                enabled: default,
+                ..Self::default()
+            });
+        // VOLTRUS_HA_HEALTH=1/0 (containers) wins over the file.
+        if let Ok(v) = std::env::var("VOLTRUS_HA_HEALTH") {
+            match v.trim().to_ascii_lowercase().as_str() {
+                "1" | "true" | "yes" | "on" => cfg.enabled = true,
+                "0" | "false" | "no" | "off" => cfg.enabled = false,
+                _ => {}
+            }
+        }
+        cfg
     }
 
     fn clamped(mut self) -> Self {
@@ -111,6 +137,21 @@ impl HealthConfig {
     pub fn stale_after(&self) -> Duration {
         Duration::from_millis(self.probe_interval_ms * 3 + 2000)
     }
+}
+
+/// Whether health switchover is on when the config does not say: on for a
+/// node that first started with a build that has it, off for a pair that ran
+/// before (an upgrade keeps liveness-only failover until the operator turns
+/// it on). Decided once per node at its first start with health support and
+/// kept in the node-local table `ha_local` (see `store::health_default`).
+static INSTALL_DEFAULT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_install_default(on: bool) {
+    INSTALL_DEFAULT.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn install_default() -> bool {
+    INSTALL_DEFAULT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// One node's health, sent to the partner.
@@ -489,5 +530,13 @@ mod tests {
             HealthConfig::default()
         );
         assert!(!HealthConfig::from_yaml("ha:\n  health:\n    enabled: false\n").enabled);
+        // An upgraded pair: off unless the file turns it on.
+        let up = |y: &str| HealthConfig::from_yaml_with(y, false).enabled;
+        assert!(!up("ha:\n  enabled: true\n"));
+        assert!(
+            !up("ha:\n  health:\n    margin: 40\n"),
+            "settings alone do not turn it on"
+        );
+        assert!(up("ha:\n  health:\n    enabled: true\n"));
     }
 }

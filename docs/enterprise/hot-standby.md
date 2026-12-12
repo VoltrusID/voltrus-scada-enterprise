@@ -246,10 +246,21 @@ error state decides, not only whether it answers. Code: `enterprise/src/ha/healt
   - a standby without a complete copy never takes over on health;
   - a score older than about three probe intervals is not used.
 
+**On or off:**
+- A **new install** (a node whose first start is with 0.63.1 or later) has it on.
+- A pair **upgraded** from an older release keeps liveness-only failover until
+  `ha.health.enabled: true` is set in `config.yaml` on both nodes (then restart
+  them one at a time, standby first). Decided once per node at its first start
+  with 0.63.1 and kept in the node-local table `ha_local`.
+- `ha.health.enabled: true|false` in `config.yaml`, or `VOLTRUS_HA_HEALTH=1|0`,
+  always wins.
+- Both nodes need it on: a primary with it off sends no score, and the standby
+  then never switches on health. `GET /api/v1/ha/status` shows `health.enabled`.
+
 ```yaml
 ha:
   health:
-    enabled: true          # default; false = liveness-only failover as before 0.62
+    enabled: true          # new installs: on; upgraded pairs: off until set
     margin: 30
     hold_secs: 10
     hold_down_secs: 300
