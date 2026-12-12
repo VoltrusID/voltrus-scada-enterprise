@@ -215,8 +215,8 @@ than the log holds (4 million changes) it takes a full sync instead.
 
 ## Health-based switchover
 
-A primary that is alive but worse off than its standby hands over, like the
-per-server error state of WinCC OA's redundancy. Code: `enterprise/src/ha/health.rs`.
+A primary that is alive but worse off than its standby hands over: each node's
+error state decides, not only whether it answers. Code: `enterprise/src/ha/health.rs`.
 
 * **Error score**, 0 = all well, worked out by each node every
   `probe_interval_ms` (2 s):
