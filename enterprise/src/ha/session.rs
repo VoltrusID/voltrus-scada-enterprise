@@ -234,8 +234,10 @@ impl Node {
             Msg::HeartbeatAck {
                 applied_seq,
                 license,
+                health,
                 ..
             } => {
+                self.peer_health(health);
                 lock(&self.dynamic).last_seq = Some(applied_seq);
                 let peer_id = lock(&self.dynamic).peer_id.clone();
                 if let (Some(blob), Some(peer_id)) = (license, peer_id) {
@@ -318,6 +320,7 @@ impl Node {
             pollers: self.pollers.running_ids().await,
             now_ms: now_ms(),
             license: pair::own_shareable(&self.storage).await,
+            health: self.own_health(),
         })
         .await
     }
@@ -769,8 +772,10 @@ impl Node {
                 lag_ms,
                 pollers,
                 license,
+                health,
                 ..
             } => {
+                self.peer_health(health);
                 if let Some(blob) = license {
                     self.receive_license(ph.node_id.clone(), blob);
                 }
@@ -795,6 +800,7 @@ impl Node {
                     applied_seq: applied,
                     now_ms: now_ms(),
                     license: pair::own_shareable(&self.storage).await,
+                    health: self.own_health(),
                 })
                 .await?;
             }

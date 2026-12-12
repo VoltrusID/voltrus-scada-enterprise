@@ -87,6 +87,9 @@ pub enum Msg {
         /// from a node without one, and from builds before pair licensing.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         license: Option<Vec<u8>>,
+        /// The sender's health score (`health`); absent from builds before 0.62.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        health: Option<super::health::Health>,
     },
     /// The primary has stopped acting and the standby has every change through
     /// `final_seq`: take over.
@@ -104,6 +107,9 @@ pub enum Msg {
         /// As in `Heartbeat`: the standby's own licence, for a primary without one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         license: Option<Vec<u8>>,
+        /// As in `Heartbeat`: the standby's health score.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        health: Option<super::health::Health>,
     },
     /// Run a full sync now.
     ResyncRequest,
@@ -240,6 +246,10 @@ mod tests {
             pollers: vec![],
             now_ms: 1,
             license: Some(b"VOLACT\x01{}".to_vec()),
+            health: Some(super::super::health::Health {
+                error: 40,
+                ..Default::default()
+            }),
         })
         .unwrap();
         // The older build ignores the licence it does not know.
@@ -248,7 +258,12 @@ mod tests {
             Old::Heartbeat { epoch: 3, .. }
         ));
         match rmp_serde::from_slice::<Msg>(&new).unwrap() {
-            Msg::Heartbeat { license, .. } => assert_eq!(license.unwrap(), b"VOLACT\x01{}"),
+            Msg::Heartbeat {
+                license, health, ..
+            } => {
+                assert_eq!(license.unwrap(), b"VOLACT\x01{}");
+                assert_eq!(health.unwrap().error, 40);
+            }
             other => panic!("unexpected {other:?}"),
         }
         // No licence: the field is not sent at all.
@@ -256,6 +271,7 @@ mod tests {
             applied_seq: 1,
             now_ms: 1,
             license: None,
+            health: None,
         })
         .unwrap();
         assert!(!String::from_utf8_lossy(&none).contains("license"));

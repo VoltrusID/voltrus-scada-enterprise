@@ -14,6 +14,7 @@
 pub mod alarm;
 mod boot;
 pub mod ha_api;
+pub mod health;
 pub mod kube;
 pub mod link;
 mod node;
@@ -175,6 +176,25 @@ pub struct HaStatus {
     /// Where this node's licence comes from: its own activation, or its partner's
     /// shared over the pair link (one licence covers the pair).
     pub license: Option<crate::licensing::pair::ShareStatus>,
+    /// Health-based switchover: both nodes' error scores and the standby's hold.
+    pub health: Option<HealthStatus>,
+}
+
+/// See [`health`].
+#[derive(Debug, Clone, Serialize)]
+pub struct HealthStatus {
+    pub enabled: bool,
+    /// This node's latest score.
+    pub own: Option<health::Health>,
+    /// The partner's latest score (from its heartbeat or answer), if fresh.
+    pub peer: Option<health::Health>,
+    pub margin: u32,
+    pub hold_secs: u64,
+    pub hold_down_secs: u64,
+    /// Standby: how long the primary has been worse by the margin.
+    pub worse_for_ms: Option<u64>,
+    /// No health switchover before this many ms from now (hold-down after a role change).
+    pub quiet_for_ms: u64,
 }
 
 impl HaStatus {
@@ -206,6 +226,7 @@ impl HaStatus {
             last_full_sync: None,
             link_auth_failures: 0,
             license: None,
+            health: None,
         }
     }
 }
