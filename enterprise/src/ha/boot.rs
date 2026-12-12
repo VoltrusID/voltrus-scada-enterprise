@@ -252,9 +252,18 @@ pub async fn resolve_node_role(
         .with_conn(|c| {
             store::init_schema(c)?;
             store::install_triggers(c)?;
-            store::load_node(c)
+            let record = store::load_node(c)?;
+            let health = store::health_default(c, record.is_none())?;
+            Ok((record, health))
         })
         .await?;
+    let (record, health_default) = record;
+    super::health::set_install_default(health_default);
+    if !health_default {
+        tracing::info!(
+            "HA: health-based switchover is off on this upgraded pair unless ha.health.enabled: true (docs/enterprise/hot-standby.md)"
+        );
+    }
 
     let mut rec = match record {
         Some(mut r) => {

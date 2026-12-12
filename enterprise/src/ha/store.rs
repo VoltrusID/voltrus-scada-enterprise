@@ -171,6 +171,10 @@ pub fn init_schema(conn: &Connection) -> Result<()> {
             last_failover_reason TEXT,
             updated_at INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS ha_local (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS ha_guard (
             id INTEGER PRIMARY KEY CHECK (id = 1),
             mute INTEGER NOT NULL
@@ -220,6 +224,29 @@ pub struct NodeRecord {
     pub peer_running: Vec<String>,
     pub last_failover_at: Option<i64>,
     pub last_failover_reason: Option<String>,
+}
+
+/// Whether health switchover is on by default on this node (`ha.health`
+/// unset): decided once, at the first start of a build that has it. A node
+/// with no record yet is a new install (on); one that already ran as part of
+/// a pair is an upgrade (off). Node-local (`ha_` tables do not replicate).
+pub fn health_default(conn: &Connection, first_start: bool) -> Result<bool> {
+    let stored: Option<String> = conn
+        .query_row(
+            "SELECT value FROM ha_local WHERE key = 'health_default'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(v) = stored {
+        return Ok(v == "on");
+    }
+    let on = first_start;
+    conn.execute(
+        "INSERT INTO ha_local (key, value) VALUES ('health_default', ?1)",
+        [if on { "on" } else { "off" }],
+    )?;
+    Ok(on)
 }
 
 pub fn load_node(conn: &Connection) -> Result<Option<NodeRecord>> {
@@ -1123,6 +1150,19 @@ pub fn finish_full_sync(conn: &mut Connection, epoch: u64, snapshot_seq: u64) ->
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn health_default_is_on_for_new_installs_and_off_for_upgraded_pairs_and_sticks() {
+        let c = Connection::open_in_memory().unwrap();
+        init_schema(&c).unwrap();
+        assert!(health_default(&c, true).unwrap(), "new install");
+        assert!(health_default(&c, false).unwrap(), "decided once");
+        let d = Connection::open_in_memory().unwrap();
+        init_schema(&d).unwrap();
+        assert!(!health_default(&d, false).unwrap(), "upgraded pair");
+        assert!(!health_default(&d, true).unwrap());
+    }
+
     use super::*;
 
     #[test]

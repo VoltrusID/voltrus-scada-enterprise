@@ -246,10 +246,21 @@ error state decides, not only whether it answers. Code: `enterprise/src/ha/healt
   - a standby without a complete copy never takes over on health;
   - a score older than about three probe intervals is not used.
 
+**On or off:**
+- A **new install** (a node whose first start is with 0.63.1 or later) has it on.
+- A pair **upgraded** from an older release keeps liveness-only failover until
+  `ha.health.enabled: true` is set in `config.yaml` on both nodes (then restart
+  them one at a time, standby first). Decided once per node at its first start
+  with 0.63.1 and kept in the node-local table `ha_local`.
+- `ha.health.enabled: true|false` in `config.yaml`, or `VOLTRUS_HA_HEALTH=1|0`,
+  always wins.
+- Both nodes need it on: a primary with it off sends no score, and the standby
+  then never switches on health. `GET /api/v1/ha/status` shows `health.enabled`.
+
 ```yaml
 ha:
   health:
-    enabled: true          # default; false = liveness-only failover as before 0.62
+    enabled: true          # new installs: on; upgraded pairs: off until set
     margin: 30
     hold_secs: 10
     hold_down_secs: 300
@@ -272,6 +283,40 @@ margin 30, hold 3 s, hold-down 20 s and probes every 250 ms, on 2026-12-12:
 | Primary flapping 100/0 (1.5 s / 1 s) for 15 s, standby at 0 | No switchover |
 | Primary at 100, standby at 0 | Switchover complete 3.7 s after the change |
 | The new primary at once worse (100 against 0) | No hand back inside the hold-down; handed back 20.3 s after the first switchover, when the hold-down ended |
+
+### Measured on two machines
+
+A Linux box and an M1 MacBook Air on one LAN (over Tailscale), on 2026-12-12, with
+[`scenarios/ha-two-host`](../../scenarios/ha-two-host/README.md):
+- Settings: margin 30, hold 10 s, hold-down 60 s, probe every 2 s.
+- Each machine has its own Modbus simulator. The active node's device connection was pulled by
+  stopping its simulator process (by recorded PID).
+- Each run took about 6 minutes, with both nodes sampled every 250 ms.
+
+| | Run 1: Linux primary | Run 2: Mac primary |
+|---|---|---|
+| Flapping link on the primary (down 6 s, up 4 s, 6 times) | No switchover; the longest hold reached 6.0 s of 10 | No switchover; longest hold 7.9 s of 10 |
+| Device pulled for good → the standby is primary and active | 11.15 s | 12.83 s |
+| The switchover itself (log) | 307 ms | 311 ms |
+| The new primary polls the device | 11.16 s after the pull | 12.84 s after the pull |
+| Role changes over the whole run | One handover only (the old primary passes through `fenced` for 0.3–0.5 s on its way to `standby`) | The same |
+| 2 min with the old primary's device still down, then 90 s with both healthy | No further change, no hand back | No further change, no hand back |
+
+The time to switch is the hold (10 s) plus up to one probe interval to notice the loss, plus the
+handover.
+
+What the operator sees on the new primary:
+- The web client's banner: *TOOK OVER: node-s is primary at epoch 2 since … (health: the
+  primary's error score 100 (devices 0/1 reachable) exceeded this node's 0 by at least 30 for
+  10 s)*.
+- The same text as `failover_reason` in `GET /api/v1/ha/status`, with both scores under `health`.
+- The audit log entries `ha_health_switchover` (with the reason) and `ha_promoted` ("controlled
+  switchover").
+- The log line `HA: health switchover complete in … ms`.
+
+No alarm is raised for a health switchover.
+
+![The new primary's banner after a health switchover](../images/ha-health-took-over.png)
 
 ## Kubernetes
 
