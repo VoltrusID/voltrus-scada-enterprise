@@ -17,3 +17,11 @@ test('minutes, clock times and dates', () => {
   assert.match(localDate(new Date(2026, 11, 3)), /^2026-12-03$/)
   assert.match(browserTz(), /^[+-]\d\d:00$/)
 })
+
+test('named values print their name; kinds keep their order; a kind narrows the query', async () => {
+  const { kindsOf, withKind } = await import('../src/batch/model.ts')
+  assert.equal(fmtCell({ name: 'Object', unit: '', value: 4, decimals: 0, text: 'MX-201 Mixing tank' }), 'MX-201 Mixing tank')
+  assert.deepEqual(kindsOf([{ kind: 'cip' }, { kind: 'divert' }, { kind: 'cip' }, { kind: 'mixing' }]), ['cip', 'divert', 'mixing'])
+  assert.equal(withKind('date=2026-12-13', ''), 'date=2026-12-13')
+  assert.equal(withKind('date=2026-12-13', 'cip'), 'date=2026-12-13&kind=cip')
+})

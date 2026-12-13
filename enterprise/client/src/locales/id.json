@@ -401,7 +401,15 @@
     "end": "Selesai",
     "cycle": "Siklus",
     "steps": "Langkah",
-    "none": "Tidak ada batch yang selesai hari ini."
+    "none": "Tidak ada batch yang selesai hari ini.",
+    "all": "Semua",
+    "result": "Hasil",
+    "pass": "LULUS",
+    "fail": "GAGAL",
+    "passed_one": "{{count}} lulus",
+    "passed_other": "{{count}} lulus",
+    "failed_one": "{{count}} gagal",
+    "failed_other": "{{count}} gagal"
   },
   "production": {
     "title": "Laporan produksi",
@@ -417,6 +425,7 @@
     "production": "Produksi dan konsumsi",
     "keyFigures": "Angka kunci",
     "meters": "Meter utilitas, hari produksi",
-    "note": "Aliran diintegrasikan terhadap waktu dan rata-rata berbobot waktu, dari histori. * = masih berjalan."
+    "note": "Aliran diintegrasikan terhadap waktu dan rata-rata berbobot waktu, dari histori. * = masih berjalan.",
+    "linePdf": "PDF harian lini ini"
   }
 }

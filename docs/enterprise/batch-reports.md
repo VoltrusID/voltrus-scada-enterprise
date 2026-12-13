@@ -27,6 +27,25 @@ starts with, the batch number tag and the values to aggregate per batch.
 * Meters marked `source_config.report: {daily: delta, label: ...}` show the
   day's consumption (last minus first sample; none when the meter went back).
 
+* **Checks** (`checks` in the definition, core v0.72.0): for food-safety
+  records such as CIP runs. A check names a step and conditions (a tag at or
+  above `min`/`min_tag`, at or below `max`/`max_tag`; a `_tag` limit is the
+  active program's value, as the PLC publishes it) and a hold time
+  (`hold_min`, or `hold_tag` in minutes). The record counts the seconds every
+  condition held at once during that step (sample and hold, cumulative;
+  `continuous: true` counts the longest unbroken stretch) and passes when that
+  reaches the hold time; it also shows the best value each condition reached.
+  A required step that did not run fails; `required: <tag>` makes a step
+  required only when that tag reads 1 in the batch (sanitise in some programs),
+  `required: false` never. The batch's **result** is `pass` when every check
+  passed or was skipped, `fail` otherwise. Summaries count passed and failed.
+* **Names**: a value with `names` (a list by code) shows the name: the object a
+  CIP circuit cleaned, the product of a batch. Named values have no daily
+  figure.
+* **Titles**: `title` names one record ("CIP run", "Divert"; default
+  "Batch") and `report_title` the report of that kind ("Daily CIP summary",
+  "Pasteuriser divert log").
+
 A day is local midnight to midnight in the time zone asked for (whole-hour
 offsets: `Asia/Jakarta`, `+07:00`, `UTC`). A day's report lists the batches
 that **ended** that day; the batch still running is shown apart. The step
@@ -44,12 +63,25 @@ batch units, so their filtration cycles appear here too; its shift and daily
 figures are in the [production reports](production-reports.md). Renaming a
 tag rewrites the refs to it in the batch definitions (core v0.71.0).
 
+The liquid-food template declares four units: the CIP circuits CIP-1 and
+CIP-2 (`kind: cip`, checks on the caustic, acid and sanitise phases), the
+pasteuriser's divert valve (`kind: divert`: each divert with its lowest
+holding temperature, the legal limit and the volume diverted) and the mixing
+tank MX-201 (`kind: mixing`). Its **CIP run record** PDF opens with the
+result, lists each check (required limit, value reached, time held against
+the time required, verdict), the object and program, step times, water,
+chemicals, steam and recovery, and ends with sign-off lines for the operator
+and QA and whether the equipment is released. `kind=cip` gives the **daily
+CIP summary**, `kind=divert` the **pasteuriser divert log**.
+
 ## Web
 
-Insights › **Batch Reports**: a day picker, summary cards per kind of unit and
-the day's utilities, then one table per unit (batch, start, end, cycle, step
-times, values) with a PDF record per batch. *Daily report (PDF)* and *CSV*
-download the same day.
+Insights › **Batch Reports**: a day picker, a tab per kind of unit when there
+are several (each with its own titled PDF), summary cards per kind (with
+passed and failed counts when the units have checks) and the day's utilities,
+then one table per unit (number, start, end, time, result, step times,
+values) with a PDF record per batch. *Daily report (PDF)* and *CSV* download
+the same day.
 
 ## API
 
@@ -58,10 +90,10 @@ Anyone signed in; `403` without an Integrator or Enterprise licence.
 | Route | What |
 |---|---|
 | `GET /api/v1/batch/units` | units and meters found in the tag list, with warnings for definitions that name missing tags |
-| `GET /api/v1/batch/report?date=YYYY-MM-DD&tz=Asia/Jakarta` | JSON report of a day (default today); or `from`/`to` (Unix seconds, at most 31 days) |
-| `GET /api/v1/batch/report.csv?…` | every batch of the range, one line each |
-| `GET /api/v1/batch/report.pdf?…` | the daily report (summary, utilities, every unit's batches) |
-| `GET /api/v1/batch/record.pdf?unit=CR-101&start=<unix>&tz=…` | the record of one batch: steps, values, a sign-off line |
+| `GET /api/v1/batch/report?date=YYYY-MM-DD&tz=Asia/Jakarta` | JSON report of a day (default today); or `from`/`to` (Unix seconds, at most 31 days); `kind=cip` keeps one kind of unit (no meters then) |
+| `GET /api/v1/batch/report.csv?…` | every batch of the range, one line each, with its result and checks |
+| `GET /api/v1/batch/report.pdf?…` | the daily report (summary, utilities, every unit's batches), titled by `report_title` when the units share one |
+| `GET /api/v1/batch/record.pdf?unit=CR-101&start=<unix>&tz=…` | the record of one batch: result, checks, steps, values, sign-off lines |
 
 Reports are computed on request from the historian, so they need the step tags
 (and value tags) to be historised; nothing is stored.

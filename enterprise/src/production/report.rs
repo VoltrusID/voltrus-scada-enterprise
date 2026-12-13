@@ -130,6 +130,23 @@ pub fn compute(
                     / 60.0
             })
         }
+        Agg::CountAbove => {
+            let limit = limit?;
+            // A rise counts where a held segment above the limit follows one
+            // at or below it; a period that starts above counts if it rose
+            // from below at its very start.
+            let before = value_at(samples, from - 1);
+            let mut prev_above = before.map(|v| v > limit);
+            let mut n = 0.0;
+            for s in &seg {
+                let above = s.2 > limit;
+                if above && prev_above == Some(false) {
+                    n += 1.0;
+                }
+                prev_above = Some(above);
+            }
+            (secs > 0).then_some(n)
+        }
     }
 }
 
@@ -194,14 +211,21 @@ fn cell(v: &ValueDef, value: Option<f64>) -> Cell {
     Cell {
         name: v.name.clone(),
         unit: v.unit.clone(),
+        // `+ 0.0` turns the -0.0 of an empty sum into 0.
         value: value.map(|x| {
-            x * if matches!(v.agg, Agg::Integral | Agg::Delta) {
-                v.scale
-            } else {
-                1.0
+            0.0 + {
+                x * if matches!(
+                    v.agg,
+                    Agg::Integral | Agg::Delta | Agg::TimeAbove | Agg::TimeBelow
+                ) {
+                    v.scale
+                } else {
+                    1.0
+                }
             }
         }),
         decimals: v.decimals,
+        text: None,
     }
 }
 
@@ -246,6 +270,7 @@ async fn period(
             unit: d.unit.clone(),
             value: derive(d, &by_id),
             decimals: d.decimals,
+            text: None,
         })
         .collect();
     let running_min = match &line.running {
@@ -359,6 +384,7 @@ pub fn csv(r: &Report, offset: i64) -> String {
                     unit: "min".into(),
                     value: Some(m),
                     decimals: 0,
+                    text: None,
                 });
             }
             rows.extend(p.values.iter().cloned());

@@ -26,7 +26,10 @@ running tag, the values to compute and figures derived from them.
 * **Values** (`agg`): `integral` sums a rate per hour over time (t/h gives t,
   kW gives kWh, kg/h with `scale: 0.001` gives t); `avg` is time-weighted;
   `min`, `max`, `first`, `last`; `delta` for a meter (none when it went back);
-  `time_above`/`time_below` count the minutes past `limit`.
+  `time_above`/`time_below` count the minutes past `limit` (times `scale`:
+  `scale: 0.016667` gives hours, for compressor run hours); `count_above`
+  counts how many times the value rose above `limit` (diverts, compressor
+  starts, ammonia alarms).
 * **Derived figures**, per period from its values: `ratio` (a / b ×
   `scale`, for consumption per tonne and yield) and `pct_drop` (100 × (a − b)
   / a, for refining loss and FFA reduction).
@@ -42,13 +45,24 @@ minutes above 4 mbar) and temperature; derived refining loss, RBD yield, FFA
 reduction, and acid, earth, citric acid, steam, heat and electricity per
 tonne.
 
+The liquid-food template ships with two lines. **Process line**: raw milk
+received, pasteurised to buffer, diverted to the balance tank, time diverted,
+diverts, product filled, lowest holding tube temperature, warmest product out,
+pasteuriser steam; divert share and steam per m³. **Ammonia refrigeration**
+(its own daily report with `line=Ammonia refrigeration`): run hours and
+starts per compressor, electricity, cooling delivered, average saturated
+suction and condensing temperatures, highest discharge pressure, high-pressure
+cutouts, average ice-water temperature, ammonia warnings (25 ppm), alarms
+(150 ppm), ESD trips, minutes above 25 ppm and the highest reading; COP
+(cooling delivered / electricity).
+
 ## Web
 
 Insights › **Production Reports**: a production-day picker, cards with the
 day's key figures, then per line a table with a column per shift and the day
 (an asterisk marks a period still running), a PDF per shift for the
-handover, and the day's utility meters. *Daily report (PDF)* and *CSV*
-download the same day.
+handover, a daily PDF of that line alone, and the day's utility meters.
+*Daily report (PDF)* and *CSV* download the same day.
 
 ## API
 
@@ -59,7 +73,7 @@ Anyone signed in; `403` without an Integrator or Enterprise licence.
 | `GET /api/v1/production/lines` | lines found in the tag list, with warnings for definitions that name missing tags or values |
 | `GET /api/v1/production/report?date=YYYY-MM-DD&tz=Asia/Jakarta` | JSON: every line's shifts and production day, meters (default: the day running now) |
 | `GET /api/v1/production/report.csv?…` | one line per line, period and figure |
-| `GET /api/v1/production/report.pdf?…` | the daily report: a column per shift and the day |
+| `GET /api/v1/production/report.pdf?…` | the daily report: a column per shift and the day; `line=` for one line's own report (titled "<line> daily report") |
 | `GET /api/v1/production/shift.pdf?line=Refinery%20line%201&shift=2&date=…&tz=…` | one shift next to the day so far, with handover sign-off lines |
 
 Reports are computed on request from the historian; nothing is stored.
