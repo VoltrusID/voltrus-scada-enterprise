@@ -23,6 +23,9 @@ pub enum Agg {
     TimeAbove,
     /// Minutes the value was below `limit`.
     TimeBelow,
+    /// How many times the value rose above `limit` (events: diverts,
+    /// compressor starts, ammonia alarms).
+    CountAbove,
 }
 
 /// How a derived figure is computed from two values `of: [a, b]`.

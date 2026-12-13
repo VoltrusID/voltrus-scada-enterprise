@@ -158,6 +158,14 @@ impl Writer {
         ));
     }
 
+    /// A filled box (x, y) to (x + w, y + h) in an RGB colour (0..1).
+    pub(crate) fn fill_rect(&mut self, x: f64, y: f64, w: f64, h: f64, rgb: (f64, f64, f64)) {
+        self.page.push_str(&format!(
+            "{:.2} {:.2} {:.2} rg {x:.1} {y:.1} {w:.1} {h:.1} re f 0 g\n",
+            rgb.0, rgb.1, rgb.2
+        ));
+    }
+
     /// A trend line of `values` in the box (x, y) to (x + w, y + h).
     fn sparkline(&mut self, x: f64, y: f64, w: f64, h: f64, values: &[f64]) {
         if values.len() < 2 {

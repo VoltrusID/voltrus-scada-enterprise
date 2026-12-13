@@ -401,7 +401,15 @@
     "end": "End",
     "cycle": "Cycle",
     "steps": "Steps",
-    "none": "No batch ended this day."
+    "none": "No batch ended this day.",
+    "all": "All",
+    "result": "Result",
+    "pass": "PASS",
+    "fail": "FAIL",
+    "passed_one": "{{count}} passed",
+    "passed_other": "{{count}} passed",
+    "failed_one": "{{count}} failed",
+    "failed_other": "{{count}} failed"
   },
   "production": {
     "title": "Production reports",
@@ -417,6 +425,7 @@
     "production": "Production and consumption",
     "keyFigures": "Key figures",
     "meters": "Utility meters, production day",
-    "note": "Flows are integrated over time and averages are time-weighted, from the historian. * = still running."
+    "note": "Flows are integrated over time and averages are time-weighted, from the historian. * = still running.",
+    "linePdf": "Daily PDF of this line"
   }
 }

@@ -6,7 +6,7 @@
 //! | `GET /api/v1/production/lines` | the production lines found in the tag list |
 //! | `GET /api/v1/production/report?date=&tz=` | JSON: every line's shifts and production day |
 //! | `GET /api/v1/production/report.csv` | the same as CSV |
-//! | `GET /api/v1/production/report.pdf` | the daily report as PDF |
+//! | `GET /api/v1/production/report.pdf` | the daily report as PDF (`line=` for one line's) |
 //! | `GET /api/v1/production/shift.pdf?line=&shift=` | one shift's report as PDF |
 
 use axum::Json;
@@ -49,6 +49,9 @@ pub struct DayQuery {
     pub date: Option<String>,
     /// `Asia/Jakarta`, `UTC`, `+07:00`, ... (default UTC).
     pub tz: Option<String>,
+    /// Only this line (the refrigeration daily report); default every line.
+    #[serde(default)]
+    pub line: Option<String>,
 }
 
 /// Local midnight of the asked production day, the UTC offset and the time
@@ -70,7 +73,13 @@ pub fn day(q: &DayQuery, day_start_min: i64, now: i64) -> Result<(i64, i64, Stri
 async fn compute(state: &AppState, q: &DayQuery) -> Result<(Report, i64, String), AppError> {
     check_licence(state)?;
     let now = now();
-    let (defs, meters) = load(state).await?;
+    let (mut defs, meters) = load(state).await?;
+    if let Some(line) = q.line.as_deref().filter(|l| !l.is_empty()) {
+        defs.lines.retain(|l| l.line == line);
+        if defs.lines.is_empty() {
+            return Err(AppError::not_found(format!("No production line '{line}'")));
+        }
+    }
     let first = defs.lines.first().map_or(0, |l| l.day_start_min());
     let (midnight, offset, tz) = day(q, first, now).map_err(AppError::bad_request)?;
     let r = report::compute_day(&state.storage, &defs, &meters, midnight, now).await?;
@@ -139,10 +148,24 @@ pub async fn get_report_pdf(
 ) -> Result<Response, AppError> {
     let (r, offset, tz) = compute(&state, &q).await?;
     let site = crate::compliance::export::site_title(&state).await;
+    let slug = match (&q.line, r.lines.as_slice()) {
+        (Some(_), [l]) => l
+            .line
+            .to_lowercase()
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("-"),
+        _ => "production".into(),
+    };
+    let title = match (&q.line, r.lines.as_slice()) {
+        (Some(_), [l]) => Some(format!("{} daily report", l.line)),
+        _ => None,
+    };
     Ok(attachment(
-        format!("production-report-{}.pdf", day_label(&r, offset)),
+        format!("{slug}-report-{}.pdf", day_label(&r, offset)),
         "application/pdf",
-        super::pdf::render_day(&r, &site, offset, &tz),
+        super::pdf::render_day_titled(&r, &site, offset, &tz, title.as_deref()),
     ))
 }
 
@@ -165,6 +188,7 @@ pub async fn get_shift_pdf(
         &DayQuery {
             date: q.date.clone(),
             tz: q.tz.clone(),
+            line: None,
         },
     )
     .await?;

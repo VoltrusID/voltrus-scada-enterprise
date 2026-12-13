@@ -3,6 +3,22 @@
 Changes in behaviour of the Enterprise add-on that can need action when
 upgrading. Core changes are in `core/docs/upgrade-notes.md`. Newest first.
 
+## v0.75.0
+
+Nothing needs action. Core v0.72.0 (third industry template: liquid-food plant
+with CIP and ammonia refrigeration; batch checks; `log10`/`pow`/… in
+expressions). New in the add-on:
+
+* **Batch checks and results**: CIP run records pass or fail against
+  temperature × time × concentration, with sign-off lines for operator and QA
+  ([batch-reports.md](enterprise/batch-reports.md)); values by name; titled
+  records and reports; `kind=` on `/api/v1/batch/report*` for the daily CIP
+  summary and the divert log; CSV gains `result` and `checks` columns (after
+  `duration_min`; a script reading columns by position needs a look).
+* **Production reports**: `count_above`, `scale` on time aggregates, and
+  `line=` on `/api/v1/production/report*` for one line's own daily report
+  (the refrigeration daily report).
+
 ## v0.74.0
 
 Nothing needs action. Core v0.71.0 (second industry template: edible-oil

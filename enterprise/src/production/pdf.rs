@@ -31,6 +31,7 @@ fn rows(p: &PeriodReport) -> Vec<Cell> {
             unit: "min".into(),
             value: Some(m),
             decimals: 0,
+            text: None,
         });
     }
     out.extend(p.values.iter().cloned());
@@ -118,13 +119,25 @@ fn line_tables(w: &mut Writer, l: &LineReport, offset: i64) {
 
 /// The daily report: every line's shifts and day, then the day's meters.
 pub fn render_day(r: &Report, site: &str, offset: i64, tz_label: &str) -> Vec<u8> {
+    render_day_titled(r, site, offset, tz_label, None)
+}
+
+/// The daily report with its own title (one line's report).
+pub fn render_day_titled(
+    r: &Report,
+    site: &str,
+    offset: i64,
+    tz_label: &str,
+    title: Option<&str>,
+) -> Vec<u8> {
     let range = format!(
         "{} to {} ({tz_label})",
         local(r.from, offset).get(..16).unwrap_or("-"),
         local(r.to, offset).get(..16).unwrap_or("-")
     );
-    let mut w = Writer::with_header(format!("{site} - Daily production report - {range}"));
-    w.text_in(Font::Bold, MARGIN, w.y, 16.0, "Daily production report", 60);
+    let title = title.unwrap_or("Daily production report");
+    let mut w = Writer::with_header(format!("{site} - {title} - {range}"));
+    w.text_in(Font::Bold, MARGIN, w.y, 16.0, title, 60);
     w.y -= 18.0;
     w.text_in(Font::Regular, MARGIN, w.y, 9.0, &range, 110);
     w.y -= 12.0;

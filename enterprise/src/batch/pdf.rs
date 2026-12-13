@@ -4,7 +4,7 @@
 
 use crate::reports::render::pdf::{Font, MARGIN, Writer};
 
-use super::report::{BatchRow, Cell, Report, UnitReport, local};
+use super::report::{BatchRow, Cell, CheckResult, Report, UnitReport, local};
 
 fn hm(ts: i64, offset: i64) -> String {
     local(ts, offset).get(11..16).unwrap_or("-").to_string()
@@ -15,6 +15,9 @@ fn mins(secs: f64) -> String {
 }
 
 fn cell(c: &Cell) -> String {
+    if let Some(t) = &c.text {
+        return t.clone();
+    }
     match c.value {
         Some(v) => {
             let d = c.decimals.clamp(0, 4) as usize;
@@ -37,17 +40,29 @@ fn title_line(w: &mut Writer, title: &str, sub: &str) {
 
 fn batch_table(w: &mut Writer, u: &UnitReport, offset: i64) {
     // Batch, start, end, minutes, then up to five values.
-    let n_vals = u.batches.first().map_or(0, |b| b.values.len()).min(5);
+    let checked = u.batches.iter().any(|b| b.result.is_some());
+    let n_vals = u
+        .batches
+        .first()
+        .map_or(0, |b| b.values.len())
+        .min(if checked { 4 } else { 5 });
     let mut cols: Vec<(f64, String, usize)> = vec![
-        (0.0, "Batch".into(), 8),
+        (0.0, u.title.clone(), 8),
         (44.0, "Start".into(), 11),
         (100.0, "End".into(), 11),
-        (156.0, "Cycle".into(), 8),
+        (156.0, "Time".into(), 8),
     ];
+    let mut x0 = 200.0;
+    if checked {
+        cols.push((x0, "Result".into(), 8));
+        x0 += 40.0;
+    }
     let first = u.batches.first();
     for i in 0..n_vals {
         let name = first.map(|b| b.values[i].name.clone()).unwrap_or_default();
-        cols.push((200.0 + i as f64 * 60.0, name, 14));
+        let wide = first.is_some_and(|b| b.values[i].text.is_some());
+        cols.push((x0, name, if wide { 26 } else { 14 }));
+        x0 += if wide { 92.0 } else { 60.0 };
     }
     let header = |w: &mut Writer| {
         for (x, h, n) in &cols {
@@ -65,7 +80,7 @@ fn batch_table(w: &mut Writer, u: &UnitReport, offset: i64) {
             MARGIN,
             w.y,
             8.0,
-            "No batch ended in this range.",
+            &format!("No {} ended in this range.", u.title.to_lowercase()),
             80,
         );
         w.y -= 11.0;
@@ -83,9 +98,17 @@ fn batch_table(w: &mut Writer, u: &UnitReport, offset: i64) {
                 .unwrap_or_else(|| "running".into()),
             mins(b.duration_secs as f64),
         ];
+        if checked {
+            vals.push(b.result.as_deref().unwrap_or("-").to_uppercase());
+        }
         vals.extend(b.values.iter().take(n_vals).map(cell));
-        for ((x, _, n), v) in cols.iter().zip(vals.iter()) {
-            w.text_in(Font::Regular, MARGIN + x, w.y, 7.0, v, *n);
+        for ((x, h, n), v) in cols.iter().zip(vals.iter()) {
+            let font = if h == "Result" && v == "FAIL" {
+                Font::Bold
+            } else {
+                Font::Regular
+            };
+            w.text_in(font, MARGIN + x, w.y, 7.0, v, *n);
         }
         w.y -= 9.0;
         let steps = b
@@ -106,15 +129,15 @@ pub fn render_report(r: &Report, site: &str, offset: i64, tz_label: &str) -> Vec
         local(r.from, offset).get(..16).unwrap_or("-"),
         local(r.to, offset).get(..16).unwrap_or("-")
     );
-    let mut w = Writer::with_header(format!("{site} - Batch report - {range}"));
-    title_line(&mut w, "Batch report", &range);
+    let mut w = Writer::with_header(format!("{site} - {} - {range}", r.title));
+    title_line(&mut w, &r.title, &range);
     w.text_in(
         Font::Regular,
         MARGIN,
         w.y - 6.0,
         8.0,
         &format!(
-            "Computed {} from the historian. Batches that ended in the range; times are step changes of each unit's step tag.",
+            "Computed {} from the historian. Records that ended in the range; times are step changes of each unit's step tag.",
             local(r.computed_at, offset)
         ),
         125,
@@ -131,7 +154,17 @@ pub fn render_report(r: &Report, site: &str, offset: i64, tz_label: &str) -> Vec
                 MARGIN,
                 w.y,
                 9.5,
-                &format!("{} ({} batches)", kind.replace('_', " "), k.batches),
+                &if k.passed + k.failed > 0 {
+                    format!(
+                        "{} ({} records: {} passed, {} failed)",
+                        kind.replace('_', " "),
+                        k.batches,
+                        k.passed,
+                        k.failed
+                    )
+                } else {
+                    format!("{} ({} records)", kind.replace('_', " "), k.batches)
+                },
                 80,
             );
             w.y -= 12.0;
@@ -161,10 +194,15 @@ pub fn render_report(r: &Report, site: &str, offset: i64, tz_label: &str) -> Vec
                 w.y,
                 8.0,
                 &format!(
-                    "{}: {} batches, cycle {}",
+                    "{}: {} records, average {}{}",
                     u.unit,
                     s.batches,
-                    s.avg_cycle_secs.map_or("-".into(), mins)
+                    s.avg_cycle_secs.map_or("-".into(), mins),
+                    if s.failed > 0 {
+                        format!(", {} FAILED", s.failed)
+                    } else {
+                        String::new()
+                    }
                 ),
                 60,
             );
@@ -196,7 +234,7 @@ pub fn render_report(r: &Report, site: &str, offset: i64, tz_label: &str) -> Vec
     }
 
     for u in &r.units {
-        w.heading(&format!("{} batches", u.unit));
+        w.heading(&format!("{}: {} records", u.unit, u.title));
         batch_table(&mut w, u, offset);
     }
 
@@ -210,10 +248,38 @@ pub fn render_report(r: &Report, site: &str, offset: i64, tz_label: &str) -> Vec
             }
         }
     }
-    w.finish("Voltrus SCADA Integrator - batch report")
+    w.finish(&format!(
+        "Voltrus SCADA Integrator - {}",
+        r.title.to_lowercase()
+    ))
 }
 
-/// The record of one batch: times, every step and every value.
+fn limit_text(c: &super::report::ConditionResult) -> String {
+    let d = c.decimals.clamp(0, 3) as usize;
+    let u = if c.unit.is_empty() {
+        String::new()
+    } else {
+        format!(" {}", c.unit)
+    };
+    match (c.min, c.max) {
+        (Some(a), Some(b)) => format!("{a:.d$} to {b:.d$}{u}"),
+        (Some(a), None) => format!(">= {a:.d$}{u}"),
+        (None, Some(b)) => format!("<= {b:.d$}{u}"),
+        (None, None) => "-".into(),
+    }
+}
+
+fn verdict(c: &CheckResult) -> &'static str {
+    match c.pass {
+        Some(true) => "PASS",
+        Some(false) if !c.ran => "FAIL (not run)",
+        Some(false) => "FAIL",
+        None => "not in program",
+    }
+}
+
+/// The record of one batch: times, every step, every value, the checks with
+/// their verdict and a sign-off block.
 pub fn render_batch(
     unit: &UnitReport,
     b: &BatchRow,
@@ -222,13 +288,14 @@ pub fn render_batch(
     tz_label: &str,
 ) -> Vec<u8> {
     let number = b.number.map_or("-".into(), |n| format!("{n:.0}"));
+    let title = &unit.title;
     let mut w = Writer::with_header(format!(
-        "{site} - Batch record - {} batch {number}",
+        "{site} - {title} record - {} no. {number}",
         unit.unit
     ));
     title_line(
         &mut w,
-        &format!("Batch record: {} batch {number}", unit.unit),
+        &format!("{title} record: {} no. {number}", unit.unit),
         &format!(
             "{} to {} ({tz_label}), {}",
             local(b.start, offset),
@@ -236,6 +303,111 @@ pub fn render_batch(
             mins(b.duration_secs as f64)
         ),
     );
+    // The verdict first, where an auditor looks.
+    if let Some(res) = &b.result {
+        w.y -= 10.0;
+        let pass = res == "pass";
+        let rgb = if pass {
+            (0.88, 0.94, 0.89)
+        } else {
+            (0.98, 0.86, 0.86)
+        };
+        w.fill_rect(MARGIN, w.y - 26.0, 499.0, 34.0, rgb);
+        w.text_in(
+            Font::Bold,
+            MARGIN + 10.0,
+            w.y - 14.0,
+            15.0,
+            if pass {
+                "RESULT: PASSED"
+            } else {
+                "RESULT: FAILED"
+            },
+            40,
+        );
+        w.text_in(
+            Font::Regular,
+            MARGIN + 190.0,
+            w.y - 14.0,
+            9.0,
+            if pass {
+                "every required check held its conditions for the required time"
+            } else {
+                "a required check did not hold: repeat before the equipment is used"
+            },
+            90,
+        );
+        w.y -= 34.0;
+    }
+    let named: Vec<&Cell> = b.values.iter().filter(|c| c.text.is_some()).collect();
+    if !named.is_empty() {
+        w.y -= 6.0;
+        for c in named {
+            w.need(14.0);
+            w.text_in(Font::Regular, MARGIN, w.y, 10.0, &c.name, 30);
+            w.text_in(Font::Bold, MARGIN + 120.0, w.y, 10.0, &cell(c), 60);
+            w.y -= 14.0;
+        }
+    }
+    if !b.checks.is_empty() {
+        w.heading("Checks: temperature x time x concentration");
+        let cols = [
+            (0.0, "Step / condition"),
+            (170.0, "Required"),
+            (260.0, "Reached"),
+            (340.0, "Held / required"),
+            (440.0, "Verdict"),
+        ];
+        for (x, h) in cols {
+            w.text_in(Font::Bold, MARGIN + x, w.y, 8.0, h, 30);
+        }
+        w.y -= 4.0;
+        w.rule(w.y, 0.75);
+        w.y -= 11.0;
+        for c in &b.checks {
+            w.need(14.0 + 11.0 * c.conditions.len() as f64);
+            w.text_in(Font::Bold, MARGIN, w.y, 9.0, &c.name, 34);
+            let held = format!(
+                "{:.1} / {} min",
+                c.held_secs as f64 / 60.0,
+                c.need_secs
+                    .map_or("-".into(), |n| format!("{:.1}", n / 60.0))
+            );
+            if c.ran {
+                w.text_in(Font::Mono, MARGIN + 340.0, w.y, 8.5, &held, 22);
+            }
+            w.text_in(Font::Bold, MARGIN + 440.0, w.y, 9.0, verdict(c), 18);
+            w.y -= 11.0;
+            if c.ran {
+                for k in &c.conditions {
+                    let d = k.decimals.clamp(0, 3) as usize;
+                    w.text_in(Font::Regular, MARGIN + 10.0, w.y, 8.5, &k.name, 34);
+                    w.text_in(Font::Mono, MARGIN + 170.0, w.y, 8.5, &limit_text(k), 18);
+                    let reached = k
+                        .reached
+                        .map_or("-".into(), |v| format!("{v:.d$} {}", k.unit));
+                    w.text_in(Font::Mono, MARGIN + 260.0, w.y, 8.5, &reached, 16);
+                    w.y -= 11.0;
+                }
+                w.text_in(
+                    Font::Regular,
+                    MARGIN + 10.0,
+                    w.y,
+                    7.5,
+                    &format!("step ran {}", mins(c.step_secs as f64)),
+                    40,
+                );
+                w.y -= 12.0;
+            }
+        }
+        for l in crate::reports::render::pdf::wrap(
+            "Held: time every condition was met at once during the step (from the historian, values held until the next sample). Reached: the best value in the step.",
+            130,
+        ) {
+            w.text_in(Font::Regular, MARGIN, w.y - 2.0, 7.5, &l, 135);
+            w.y -= 10.0;
+        }
+    }
     w.heading("Steps");
     let mut t = b.start;
     for s in &b.steps {
@@ -260,22 +432,34 @@ pub fn render_batch(
         t += s.secs;
         w.y -= 12.0;
     }
-    w.heading("Values");
-    for c in &b.values {
-        w.need(12.0);
-        w.text_in(Font::Regular, MARGIN, w.y, 9.0, &c.name, 40);
-        w.text_in(Font::Mono, MARGIN + 220.0, w.y, 9.0, &cell(c), 24);
-        w.y -= 12.0;
+    let numbers: Vec<&Cell> = b.values.iter().filter(|c| c.text.is_none()).collect();
+    if !numbers.is_empty() {
+        w.heading("Values");
+        for c in numbers {
+            w.need(12.0);
+            w.text_in(Font::Regular, MARGIN, w.y, 9.0, &c.name, 40);
+            w.text_in(Font::Mono, MARGIN + 220.0, w.y, 9.0, &cell(c), 24);
+            w.y -= 12.0;
+        }
     }
-    w.y -= 20.0;
-    w.need(40.0);
-    w.text_in(
-        Font::Regular,
-        MARGIN,
-        w.y,
-        9.0,
-        "Checked by: ______________________    Date: ____________",
-        90,
-    );
-    w.finish("Voltrus SCADA Integrator - batch record")
+    w.y -= 18.0;
+    w.need(110.0);
+    w.heading("Sign-off");
+    let lines: &[&str] = if b.result.is_some() {
+        &[
+            "Operator:  ______________________________    Date / time: ________________",
+            "Checked by (QA):  _______________________    Date / time: ________________",
+            "Equipment released for production:   [ ] yes    [ ] no, repeat the run",
+        ]
+    } else {
+        &["Checked by: ______________________    Date: ____________"]
+    };
+    for l in lines {
+        w.text_in(Font::Regular, MARGIN, w.y, 9.5, l, 110);
+        w.y -= 24.0;
+    }
+    w.finish(&format!(
+        "Voltrus SCADA Integrator - {} record",
+        title.to_lowercase()
+    ))
 }

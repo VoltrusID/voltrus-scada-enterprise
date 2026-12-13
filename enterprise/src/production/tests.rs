@@ -47,6 +47,25 @@ fn held_history_integrates_and_averages_over_time() {
 }
 
 #[test]
+fn rises_above_a_limit_are_counted() {
+    // Off, on, off, on, on (one run), off: two starts; a start just before
+    // the period does not count, one at its first sample does.
+    let s: Vec<(i64, f64)> = [0.0, 1.0, 0.0, 1.0, 1.0, 0.0]
+        .iter()
+        .enumerate()
+        .map(|(i, v)| (i as i64 * 60, *v))
+        .collect();
+    assert_eq!(compute(&s, 0, 360, Agg::CountAbove, Some(0.5)), Some(2.0));
+    assert_eq!(compute(&s, 60, 360, Agg::CountAbove, Some(0.5)), Some(2.0));
+    assert_eq!(compute(&s, 120, 360, Agg::CountAbove, Some(0.5)), Some(1.0));
+    assert_eq!(
+        compute(&s, 0, 360, Agg::CountAbove, None),
+        None,
+        "needs a limit"
+    );
+}
+
+#[test]
 fn an_outage_is_not_production() {
     // Samples stop for two hours: only MAX_HOLD_SECS of the last one count.
     let s = vec![(0, 10.0), (60, 10.0), (7260, 10.0), (7320, 10.0)];
@@ -99,6 +118,7 @@ fn a_production_day_starts_with_its_first_shift() {
     let q = DayQuery {
         date: None,
         tz: Some("Asia/Jakarta".into()),
+        line: None,
     };
     let at_five = 1_797_094_800 + 5 * 3600;
     let (midnight, offset, _) = day(&q, 360, at_five).unwrap();
@@ -109,6 +129,7 @@ fn a_production_day_starts_with_its_first_shift() {
     let bad = DayQuery {
         date: Some("13/12/2026".into()),
         tz: None,
+        line: None,
     };
     assert!(day(&bad, 0, 0).is_err());
 }

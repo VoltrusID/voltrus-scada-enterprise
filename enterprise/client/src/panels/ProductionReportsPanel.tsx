@@ -103,6 +103,10 @@ function Line({ l, offset, tz, date }: { l: LineReport; offset: number; tz: stri
       <div style={{ display: 'flex', gap: 16, alignItems: 'baseline' }}>
         <div style={{ fontSize: 16, fontWeight: 700 }}>{l.line}</div>
         <div style={{ fontSize: 13, color: 'var(--muted)' }}>{l.kind.replace(/_/g, ' ')}</div>
+        <a style={{ color: 'var(--cyan)', fontSize: 13, marginLeft: 'auto' }} data-testid={`production-line-pdf-${l.line}`}
+          href={`${PRODUCTION_BASE}/report.pdf?line=${encodeURIComponent(l.line)}&date=${encodeURIComponent(date)}&tz=${encodeURIComponent(tz)}`}>
+          {t('production.linePdf')}
+        </a>
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(190px, 1fr))', gap: 12 }}>
         {cards.map(c => (

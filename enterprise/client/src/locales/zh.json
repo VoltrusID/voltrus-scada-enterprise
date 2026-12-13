@@ -94,7 +94,15 @@
     "end": "结束",
     "cycle": "周期",
     "steps": "步骤",
-    "none": "当天没有结束的批次。"
+    "none": "当天没有结束的批次。",
+    "all": "全部",
+    "result": "结果",
+    "pass": "合格",
+    "fail": "不合格",
+    "passed_one": "{{count}} 合格",
+    "passed_other": "{{count}} 合格",
+    "failed_one": "{{count}} 不合格",
+    "failed_other": "{{count}} 不合格"
   },
   "production": {
     "title": "生产报表",
@@ -110,6 +118,7 @@
     "production": "产量与消耗",
     "keyFigures": "关键指标",
     "meters": "公用工程计量表（生产日）",
-    "note": "流量按时间积分，平均值按时间加权，数据来自历史库。* = 仍在进行。"
+    "note": "流量按时间积分，平均值按时间加权，数据来自历史库。* = 仍在进行。",
+    "linePdf": "本线日报 PDF"
   }
 }

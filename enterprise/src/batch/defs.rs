@@ -45,6 +45,50 @@ pub struct ValueDef {
     /// `None` when the tag the definition names does not exist.
     pub tag: Option<TagLoc>,
     pub reference: String,
+    /// Names by value (a code the PLC writes: the object a CIP run cleaned).
+    pub names: Vec<String>,
+}
+
+/// One limit of a check: the tag must stay at or above `min` (or at or below
+/// `max`); a limit can be a number or another tag (the active program's value).
+#[derive(Debug, Clone, Serialize)]
+pub struct ConditionDef {
+    pub name: String,
+    pub unit: String,
+    pub decimals: i64,
+    pub tag: Option<TagLoc>,
+    pub reference: String,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub min_tag: Option<TagLoc>,
+    pub max_tag: Option<TagLoc>,
+}
+
+/// Whether a check must run in every batch.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Required {
+    Always,
+    Never,
+    /// Required when this tag reads 1 (≥ 0.5) during the batch (the program
+    /// includes the step).
+    When(TagLoc),
+}
+
+/// A food-safety check of one step (a CIP phase): every condition met for
+/// at least the hold time (temperature × time × concentration).
+#[derive(Debug, Clone, Serialize)]
+pub struct CheckDef {
+    pub name: String,
+    pub step: f64,
+    /// Seconds the conditions must hold; `hold_tag` (minutes) wins when set.
+    pub hold_secs: Option<f64>,
+    pub hold_tag: Option<TagLoc>,
+    /// Count only the longest unbroken stretch (default: all the time the
+    /// conditions held during the step).
+    pub continuous: bool,
+    pub required: Required,
+    pub conditions: Vec<ConditionDef>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -57,6 +101,11 @@ pub struct UnitDef {
     pub step: TagLoc,
     pub number: Option<TagLoc>,
     pub values: Vec<ValueDef>,
+    /// What one batch is called ("CIP run", "Divert"); default "Batch".
+    pub title: String,
+    /// The report's title for this kind ("Daily CIP summary").
+    pub report_title: Option<String>,
+    pub checks: Vec<CheckDef>,
 }
 
 impl UnitDef {
@@ -94,6 +143,46 @@ struct RawValue {
     unit: Option<String>,
     #[serde(default = "avg")]
     daily: Daily,
+    #[serde(default)]
+    names: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct RawCondition {
+    #[serde(default)]
+    name: Option<String>,
+    tag: String,
+    #[serde(default)]
+    min: Option<f64>,
+    #[serde(default)]
+    max: Option<f64>,
+    #[serde(default)]
+    min_tag: Option<String>,
+    #[serde(default)]
+    max_tag: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawRequired {
+    Flag(bool),
+    Tag(String),
+}
+
+#[derive(Deserialize)]
+struct RawCheck {
+    name: String,
+    step: f64,
+    #[serde(default)]
+    hold_min: Option<f64>,
+    #[serde(default)]
+    hold_tag: Option<String>,
+    #[serde(default)]
+    continuous: bool,
+    #[serde(default)]
+    required: Option<RawRequired>,
+    #[serde(default)]
+    conditions: Vec<RawCondition>,
 }
 
 fn last() -> Agg {
@@ -117,6 +206,12 @@ struct RawUnit {
     number: Option<String>,
     #[serde(default)]
     values: Vec<RawValue>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    report_title: Option<String>,
+    #[serde(default)]
+    checks: Vec<RawCheck>,
 }
 
 fn one() -> f64 {
@@ -189,10 +284,72 @@ pub fn read(sources: &[DataSource]) -> Defs {
                         daily: v.daily,
                         tag: found.and_then(loc_of),
                         reference: v.tag,
+                        names: v.names,
+                    }
+                })
+                .collect();
+            let mut find = |what: &str, r: &str| -> Option<TagLoc> {
+                let found = by_ref(r).and_then(loc_of);
+                if found.is_none() {
+                    out.warnings
+                        .push(format!("{}: {what}: tag {r} not found", raw.unit));
+                }
+                found
+            };
+            let checks = raw
+                .checks
+                .into_iter()
+                .map(|c| {
+                    let conditions =
+                        c.conditions
+                            .into_iter()
+                            .map(|k| {
+                                let ds = by_ref(&k.tag);
+                                ConditionDef {
+                                    name: k.name.unwrap_or_else(|| {
+                                        ds.map(|d| d.name.clone()).unwrap_or_else(|| k.tag.clone())
+                                    }),
+                                    unit: ds.map(|d| d.unit.clone()).unwrap_or_default(),
+                                    decimals: ds.map_or(1, |d| d.decimals),
+                                    tag: find(&format!("check '{}'", c.name), &k.tag),
+                                    min: k.min,
+                                    max: k.max,
+                                    min_tag: k.min_tag.as_deref().and_then(|r| {
+                                        find(&format!("check '{}' limit", c.name), r)
+                                    }),
+                                    max_tag: k.max_tag.as_deref().and_then(|r| {
+                                        find(&format!("check '{}' limit", c.name), r)
+                                    }),
+                                    reference: k.tag,
+                                }
+                            })
+                            .collect();
+                    CheckDef {
+                        hold_secs: c.hold_min.map(|m| m * 60.0),
+                        hold_tag: c
+                            .hold_tag
+                            .as_deref()
+                            .and_then(|r| find(&format!("check '{}' hold", c.name), r)),
+                        continuous: c.continuous,
+                        required: match c.required {
+                            None | Some(RawRequired::Flag(true)) => Required::Always,
+                            Some(RawRequired::Flag(false)) => Required::Never,
+                            Some(RawRequired::Tag(r)) => {
+                                match find(&format!("check '{}' required", c.name), &r) {
+                                    Some(t) => Required::When(t),
+                                    None => Required::Always,
+                                }
+                            }
+                        },
+                        step: c.step,
+                        name: c.name,
+                        conditions,
                     }
                 })
                 .collect();
             out.units.push(UnitDef {
+                title: raw.title.unwrap_or_else(|| "Batch".into()),
+                report_title: raw.report_title,
                 unit: raw.unit,
                 kind: raw.kind,
                 steps: raw.steps,
@@ -200,6 +357,7 @@ pub fn read(sources: &[DataSource]) -> Defs {
                 step,
                 number,
                 values,
+                checks,
             });
         }
         if let Some(rep) = cfg.get("report")

@@ -94,7 +94,15 @@
     "end": "Ende",
     "cycle": "Zyklus",
     "steps": "Schritte",
-    "none": "An diesem Tag endete keine Charge."
+    "none": "An diesem Tag endete keine Charge.",
+    "all": "Alle",
+    "result": "Ergebnis",
+    "pass": "BESTANDEN",
+    "fail": "NICHT BESTANDEN",
+    "passed_one": "{{count}} bestanden",
+    "passed_other": "{{count}} bestanden",
+    "failed_one": "{{count}} nicht bestanden",
+    "failed_other": "{{count}} nicht bestanden"
   },
   "production": {
     "title": "Produktionsberichte",
@@ -110,6 +118,7 @@
     "production": "Produktion und Verbrauch",
     "keyFigures": "Kennzahlen",
     "meters": "Verbrauchszähler, Produktionstag",
-    "note": "Durchflüsse werden über die Zeit integriert, Mittelwerte sind zeitgewichtet, aus der Historie. * = läuft noch."
+    "note": "Durchflüsse werden über die Zeit integriert, Mittelwerte sind zeitgewichtet, aus der Historie. * = läuft noch.",
+    "linePdf": "Tages-PDF dieser Linie"
   }
 }

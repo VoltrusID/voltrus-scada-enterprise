@@ -4,7 +4,7 @@
 //! | Route | What |
 //! |---|---|
 //! | `GET /api/v1/batch/units` | the batch units and daily meters found in the tag list |
-//! | `GET /api/v1/batch/report` | JSON report of a day (`date`, `tz`) or a range (`from`, `to`) |
+//! | `GET /api/v1/batch/report` | JSON report of a day (`date`, `tz`) or a range (`from`, `to`); `kind` keeps one kind of unit |
 //! | `GET /api/v1/batch/report.csv` | every batch of the range as CSV |
 //! | `GET /api/v1/batch/report.pdf` | the daily report as PDF |
 //! | `GET /api/v1/batch/record.pdf?unit=&start=` | the record of one batch as PDF |
@@ -49,6 +49,9 @@ pub struct ReportQuery {
     /// Or a range in Unix seconds.
     pub from: Option<i64>,
     pub to: Option<i64>,
+    /// Only the units of this kind (`cip`, `divert`): the daily CIP summary,
+    /// the divert log. Without it the report has every unit and the meters.
+    pub kind: Option<String>,
 }
 
 /// The range a query asks for, its UTC offset and the time zone's label.
@@ -79,7 +82,16 @@ async fn compute(state: &AppState, q: &ReportQuery) -> Result<(Report, i64, Stri
     check_licence(state)?;
     let now = now();
     let (from, to, offset, tz) = range(q, now).map_err(AppError::bad_request)?;
-    let defs = load_defs(state).await?;
+    let mut defs = load_defs(state).await?;
+    if let Some(kind) = q.kind.as_deref().filter(|k| !k.is_empty()) {
+        defs.units.retain(|u| u.kind == kind);
+        defs.meters.clear();
+        if defs.units.is_empty() {
+            return Err(AppError::not_found(format!(
+                "No batch units of kind '{kind}'"
+            )));
+        }
+    }
     let r = report::compute(&state.storage, &defs, from, to, now).await?;
     Ok((r, offset, tz))
 }
@@ -109,7 +121,18 @@ pub async fn get_report(
 
 fn file_name(r: &Report, offset: i64, ext: &str) -> String {
     let day = report::local(r.from, offset);
-    format!("batch-report-{}.{ext}", day.get(..10).unwrap_or("range"))
+    let slug: String = r
+        .title
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let slug = slug
+        .split('-')
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    format!("{slug}-{}.{ext}", day.get(..10).unwrap_or("range"))
 }
 
 fn attachment(name: String, ctype: &str, body: Vec<u8>) -> Response {
@@ -197,10 +220,14 @@ pub async fn get_record_pdf(
     let unit_report = report::UnitReport {
         unit: unit.unit.clone(),
         kind: unit.kind.clone(),
+        title: unit.title.clone(),
+        report_title: unit.report_title.clone(),
         batches: vec![],
         running: None,
         summary: report::UnitSummary {
             batches: 0,
+            passed: 0,
+            failed: 0,
             avg_cycle_secs: None,
             avg_step_secs: vec![],
             values: vec![],
@@ -208,8 +235,9 @@ pub async fn get_record_pdf(
     };
     let site = crate::compliance::export::site_title(&state).await;
     let number = row.number.map_or("x".into(), |n| format!("{n:.0}"));
+    let noun = unit.title.to_lowercase().replace(' ', "-");
     Ok(attachment(
-        format!("batch-{}-{number}.pdf", unit.unit),
+        format!("{noun}-{}-{number}.pdf", unit.unit),
         "application/pdf",
         super::pdf::render_batch(&unit_report, &row, &site, offset, &tz),
     ))

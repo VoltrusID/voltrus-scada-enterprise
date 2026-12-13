@@ -253,3 +253,213 @@ async fn the_report_finds_batches_values_and_meters_in_the_history() {
     assert_eq!(r.units[0].batches.len(), 2);
     assert!(r.units[0].running.is_none());
 }
+
+/// A CIP-style unit: phases with checks (temperature × time × concentration
+/// against the active program's limit tags), a sanitise check required only
+/// when the program includes it, and the object cleaned by name.
+fn cip_def() -> serde_json::Value {
+    serde_json::json!({"batch": {
+    "unit": "CIP-1", "kind": "cip", "title": "CIP run", "report_title": "Daily CIP summary",
+    "steps": ["Idle", "Pre-rinse", "Caustic", "Rinse", "Sanitise"], "start_step": 1,
+    "number": "frac/run",
+    "values": [
+        {"name": "Object", "tag": "frac/obj", "agg": "last", "names": ["-", "SI-101 Silo 1", "MX-201 Mixer"]},
+        {"name": "Water", "tag": "frac/water", "agg": "max", "unit": "L", "daily": "sum"},
+    ],
+    "checks": [
+        {"name": "Caustic wash", "step": 2, "hold_tag": "frac/req_h", "conditions": [
+            {"name": "Return temperature", "tag": "frac/rt", "min_tag": "frac/req_t"},
+            {"name": "Concentration", "tag": "frac/conc", "min": 1.5}]},
+        {"name": "Sanitise", "step": 4, "required": "frac/san", "hold_min": 2,
+         "conditions": [{"tag": "frac/rt", "min": 85}]},
+    ]}})
+}
+
+#[tokio::test]
+async fn cip_runs_are_checked_against_temperature_time_and_concentration() {
+    let s = Storage::new_in_memory().unwrap();
+    tag(&s, "step", "", 0, cip_def()).await;
+    for (k, u, d) in [
+        ("run", "", 0),
+        ("obj", "", 0),
+        ("water", "L", 0),
+        ("rt", "°C", 1),
+        ("req_t", "°C", 1),
+        ("conc", "%", 2),
+        ("req_h", "min", 0),
+        ("san", "", 0),
+    ] {
+        tag(&s, k, u, d, serde_json::json!({})).await;
+    }
+    // Three runs of 1500 s (pre-rinse 300, caustic 600, rinse 300, sanitise
+    // 300) and 300 s idle; samples every 10 s.
+    //  run 1: object 1, caustic at 78 °C ≥ 75 for ~540 s ≥ 8 min: PASS, no sanitise.
+    //  run 2: object 2, caustic only 72 °C: FAIL; its sanitise runs at 90 °C.
+    //  run 3: object 2, sanitise required but too cold (80 °C): FAIL.
+    let t0: i64 = 1_800_000_000;
+    let mut rows = vec![("frac".to_string(), t0 - 10, "step".to_string(), 0.0)];
+    for k in 0..(3 * 1800) / 10 {
+        let t = t0 + k * 10;
+        let n = (t - t0) / 1800;
+        let at = (t - t0) % 1800;
+        let step = match at {
+            0..300 => 1.0,
+            300..900 => 2.0,
+            900..1200 => 3.0,
+            1200..1500 if n >= 1 => 4.0,
+            _ => 0.0,
+        };
+        let hot = if n == 1 { 72.0 } else { 78.0 };
+        let rt = match step as i64 {
+            2 if at < 360 => 40.0,
+            2 => hot,
+            4 => {
+                if n == 2 {
+                    80.0
+                } else {
+                    90.0
+                }
+            }
+            _ => 30.0,
+        };
+        for (m, v) in [
+            ("step", step),
+            ("run", 500.0 + n as f64),
+            ("obj", if n == 0 { 1.0 } else { 2.0 }),
+            ("water", (at as f64) * 2.0),
+            ("rt", rt),
+            ("req_t", if step == 2.0 { 75.0 } else { 0.0 }),
+            ("conc", if step == 2.0 && at >= 330 { 1.8 } else { 0.0 }),
+            ("req_h", if step == 2.0 { 8.0 } else { 0.0 }),
+            ("san", if n >= 1 { 1.0 } else { 0.0 }),
+        ] {
+            rows.push(("frac".to_string(), t, m.to_string(), v));
+        }
+    }
+    s.insert_batch(&rows).await.unwrap();
+    let d = defs::read(&s.list_data_sources(None).await.unwrap());
+    assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+    assert_eq!(d.units[0].checks.len(), 2);
+    let now = t0 + 3 * 1800;
+    let r = report::compute(&s, &d, t0, now, now).await.unwrap();
+    assert_eq!(r.title, "Daily CIP summary");
+    let u = &r.units[0];
+    assert_eq!(u.title, "CIP run");
+    assert_eq!(u.batches.len(), 3, "{u:?}");
+    let [a, b, c] = [&u.batches[0], &u.batches[1], &u.batches[2]];
+    assert_eq!(a.values[0].text.as_deref(), Some("SI-101 Silo 1"));
+    assert_eq!(b.values[0].text.as_deref(), Some("MX-201 Mixer"));
+    // Run 1: held from 360 s to 900 s of the run = 540 s ≥ 480 s.
+    let caustic = &a.checks[0];
+    assert_eq!(caustic.held_secs, 540);
+    assert_eq!(caustic.need_secs, Some(480.0));
+    assert_eq!(caustic.pass, Some(true));
+    assert_eq!(caustic.conditions[0].min, Some(75.0));
+    assert_eq!(caustic.conditions[0].reached, Some(78.0));
+    assert_eq!(caustic.conditions[1].reached, Some(1.8));
+    assert_eq!(a.checks[1].pass, None, "sanitise not in this program");
+    assert_eq!(a.result.as_deref(), Some("pass"));
+    // Run 2: too cold, nothing held.
+    assert_eq!(b.checks[0].held_secs, 0);
+    assert_eq!(b.checks[0].pass, Some(false));
+    assert_eq!(b.checks[0].conditions[0].reached, Some(72.0));
+    assert_eq!(b.checks[1].pass, Some(true));
+    assert_eq!(b.result.as_deref(), Some("fail"));
+    // Run 3: the caustic passes, the required sanitise does not.
+    assert_eq!(c.checks[0].pass, Some(true));
+    assert_eq!(c.checks[1].pass, Some(false));
+    assert_eq!(c.result.as_deref(), Some("fail"));
+    assert_eq!((u.summary.passed, u.summary.failed), (1, 2));
+    assert_eq!((r.kinds[0].passed, r.kinds[0].failed), (1, 2));
+    // Named values have no daily figure; numbers keep theirs.
+    assert_eq!(u.summary.values.len(), 1);
+    assert_eq!(u.summary.values[0].name, "Water");
+
+    let csv = report::csv(&r, 0);
+    assert!(csv.contains(",fail,"), "{csv}");
+    assert!(csv.contains("Object=MX-201 Mixer"));
+    assert!(csv.contains("Caustic wash=pass 9.0/8.0 min"), "{csv}");
+    let pdf = super::pdf::render_report(&r, "Line 1", 0, "UTC");
+    assert!(pdf.starts_with(b"%PDF"));
+    let text = String::from_utf8_lossy(&pdf);
+    assert!(text.contains("Daily CIP summary"));
+    let rec = super::pdf::render_batch(u, b, "Line 1", 0, "UTC");
+    let text = String::from_utf8_lossy(&rec);
+    assert!(text.contains("RESULT: FAILED"));
+    assert!(text.contains("CIP run record: CIP-1 no. 501"));
+    assert!(
+        text.contains("Checked by \\(QA\\)"),
+        "PDF strings escape parentheses"
+    );
+    assert!(text.contains("MX-201 Mixer"));
+}
+
+#[test]
+fn a_check_counts_only_the_time_all_conditions_hold() {
+    use super::defs::{CheckDef, ConditionDef, Required};
+    use super::report::{CheckSamples, evaluate_check};
+    let cond = |min| ConditionDef {
+        name: "x".into(),
+        unit: String::new(),
+        decimals: 1,
+        tag: None,
+        reference: String::new(),
+        min,
+        max: None,
+        min_tag: None,
+        max_tag: None,
+    };
+    let mut def = CheckDef {
+        name: "Caustic".into(),
+        step: 2.0,
+        hold_secs: Some(60.0),
+        hold_tag: None,
+        continuous: false,
+        required: Required::Always,
+        conditions: vec![cond(Some(70.0)), cond(Some(1.0))],
+    };
+    let steps = vec![(0, 2.0), (200, 0.0)];
+    // Temperature above 70 from 20 s to 120 s; concentration from 50 s to 180 s.
+    let temp = [(0, 50.0), (20, 75.0), (120, 60.0)];
+    let conc = [(0, 0.0), (50, 1.2), (180, 0.2)];
+    let data = CheckSamples {
+        hold: None,
+        required: None,
+        conditions: vec![(Some(&temp[..]), None, None), (Some(&conc[..]), None, None)],
+    };
+    let r = evaluate_check(&def, "Caustic".into(), &steps, &data, 0, 200);
+    assert_eq!(r.step_secs, 200);
+    assert_eq!(r.held_secs, 70, "50 s to 120 s");
+    assert_eq!(r.pass, Some(true));
+    // Broken in two stretches: continuous counts the longest only.
+    let temp2 = [(0, 75.0), (40, 60.0), (60, 75.0), (90, 60.0)];
+    let data = CheckSamples {
+        hold: None,
+        required: None,
+        conditions: vec![
+            (Some(&temp2[..]), None, None),
+            (Some(&conc[..]), None, None),
+        ],
+    };
+    def.continuous = true;
+    let r = evaluate_check(&def, "Caustic".into(), &steps, &data, 0, 200);
+    assert_eq!(r.held_secs, 30);
+    assert_eq!(r.pass, Some(false));
+    // A step that never ran fails when required, is skipped otherwise.
+    let idle = vec![(0, 1.0), (200, 0.0)];
+    assert_eq!(
+        evaluate_check(&def, "C".into(), &idle, &data, 0, 200).pass,
+        Some(false)
+    );
+    def.required = Required::Never;
+    assert_eq!(
+        evaluate_check(&def, "C".into(), &idle, &data, 0, 200).pass,
+        None
+    );
+    assert_eq!(
+        report::name_of(&["a".into(), "b".into()], Some(1.0)).as_deref(),
+        Some("b")
+    );
+    assert_eq!(report::name_of(&["a".into()], Some(1.5)), None);
+    assert_eq!(report::name_of(&["a".into()], Some(3.0)), None);
+}
