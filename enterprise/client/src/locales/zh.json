@@ -95,5 +95,21 @@
     "cycle": "周期",
     "steps": "步骤",
     "none": "当天没有结束的批次。"
+  },
+  "production": {
+    "title": "生产报表",
+    "day": "生产日",
+    "dailyPdf": "日报 (PDF)",
+    "csv": "CSV",
+    "computing": "正在根据历史数据计算...",
+    "emptyTitle": "尚无生产线",
+    "emptyBody": "生产报表读取连续生产线的流量、分析仪和计量表。请从物理精炼模板创建项目，或用 source_config.production 标记一个标签（见 docs/templates.md）。",
+    "unit": "单位",
+    "wholeDay": "全天",
+    "shiftPdf": "班次 PDF",
+    "production": "产量与消耗",
+    "keyFigures": "关键指标",
+    "meters": "公用工程计量表（生产日）",
+    "note": "流量按时间积分，平均值按时间加权，数据来自历史库。* = 仍在进行。"
   }
 }

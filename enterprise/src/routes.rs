@@ -6,6 +6,7 @@ use voltrus::edition::ExtensionRoutes;
 use crate::batch::handlers as batch;
 use crate::energy::handlers as energy;
 use crate::energy::orders::handlers as wo;
+use crate::production::handlers as production;
 use crate::{audit, branding, compliance, ha, hub, licensing, reports, sso, video};
 
 pub(crate) fn routes(state: &AppState) -> ExtensionRoutes {
@@ -88,6 +89,21 @@ fn protected() -> Router<AppState> {
         .route("/api/v1/batch/report.csv", get(batch::get_report_csv))
         .route("/api/v1/batch/report.pdf", get(batch::get_report_pdf))
         .route("/api/v1/batch/record.pdf", get(batch::get_record_pdf))
+        // Production (shift and daily) reports: anyone signed in reads them.
+        .route("/api/v1/production/lines", get(production::get_lines))
+        .route("/api/v1/production/report", get(production::get_report))
+        .route(
+            "/api/v1/production/report.csv",
+            get(production::get_report_csv),
+        )
+        .route(
+            "/api/v1/production/report.pdf",
+            get(production::get_report_pdf),
+        )
+        .route(
+            "/api/v1/production/shift.pdf",
+            get(production::get_shift_pdf),
+        )
 }
 
 /// Running the plant: the operator role and up. Watching a camera is part of

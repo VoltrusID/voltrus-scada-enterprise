@@ -95,5 +95,21 @@
     "cycle": "Zyklus",
     "steps": "Schritte",
     "none": "An diesem Tag endete keine Charge."
+  },
+  "production": {
+    "title": "Produktionsberichte",
+    "day": "Produktionstag",
+    "dailyPdf": "Tagesbericht (PDF)",
+    "csv": "CSV",
+    "computing": "Wird aus der Historie berechnet...",
+    "emptyTitle": "Noch keine Produktionslinie",
+    "emptyBody": "Produktionsberichte lesen Durchflüsse, Analysatoren und Zähler einer kontinuierlichen Linie. Legen Sie ein Projekt aus der Vorlage Physikalische Raffination an oder markieren Sie ein Tag mit source_config.production (siehe docs/templates.md).",
+    "unit": "Einheit",
+    "wholeDay": "Tag",
+    "shiftPdf": "Schicht-PDF",
+    "production": "Produktion und Verbrauch",
+    "keyFigures": "Kennzahlen",
+    "meters": "Verbrauchszähler, Produktionstag",
+    "note": "Durchflüsse werden über die Zeit integriert, Mittelwerte sind zeitgewichtet, aus der Historie. * = läuft noch."
   }
 }
