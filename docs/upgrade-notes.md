@@ -3,6 +3,14 @@
 Changes in behaviour of the Enterprise add-on that can need action when
 upgrading. Core changes are in `core/docs/upgrade-notes.md`. Newest first.
 
+## v0.73.0
+
+Nothing needs action. Core v0.70.0 (industry templates, the first being an
+edible-oil dry fractionation line). New in the add-on: **batch reports**
+(Integrator, [batch-reports.md](enterprise/batch-reports.md)): per-batch
+records and a daily report computed from the historian, `GET /api/v1/batch/…`,
+web tab Insights › Batch Reports.
+
 ## v0.67.1
 
 Nothing needs action. An automatic takeover raises an alarm on the new primary,

@@ -3,6 +3,7 @@ use axum::routing::{delete, get, post, put};
 use voltrus::api::AppState;
 use voltrus::edition::ExtensionRoutes;
 
+use crate::batch::handlers as batch;
 use crate::energy::handlers as energy;
 use crate::energy::orders::handlers as wo;
 use crate::{audit, branding, compliance, ha, hub, licensing, reports, sso, video};
@@ -81,6 +82,12 @@ fn protected() -> Router<AppState> {
             "/api/v1/energy/orders/items/{id}/events",
             get(wo::order_events),
         )
+        // Batch reports: anyone signed in reads them.
+        .route("/api/v1/batch/units", get(batch::get_units))
+        .route("/api/v1/batch/report", get(batch::get_report))
+        .route("/api/v1/batch/report.csv", get(batch::get_report_csv))
+        .route("/api/v1/batch/report.pdf", get(batch::get_report_pdf))
+        .route("/api/v1/batch/record.pdf", get(batch::get_record_pdf))
 }
 
 /// Running the plant: the operator role and up. Watching a camera is part of
