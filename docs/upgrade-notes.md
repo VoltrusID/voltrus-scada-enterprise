@@ -3,6 +3,14 @@
 Changes in behaviour of the Enterprise add-on that can need action when
 upgrading. Core changes are in `core/docs/upgrade-notes.md`. Newest first.
 
+## v0.76.0
+
+Nothing needs action. Core v0.73.0: **3D screens** (live 3D plant layouts
+in the project format, with bindings, alarm pulses, faceplate popups on
+click and 2D ↔ 3D links; `core/docs/scene-3d.md`), and a 3D plant in each of
+the three industry templates. 3D screens are free core: the add-on adds no
+3D features and needs no change.
+
 ## v0.75.0
 
 Nothing needs action. Core v0.72.0 (third industry template: liquid-food plant
