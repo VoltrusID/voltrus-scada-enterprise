@@ -382,5 +382,25 @@
       "outside_window": "Di luar window (dibuang)",
       "degenerate": "Titik terlalu sedikit (dibuang)"
     }
+  },
+  "batch": {
+    "title": "Laporan batch",
+    "day": "Hari",
+    "dailyPdf": "Laporan harian (PDF)",
+    "csv": "CSV",
+    "computing": "Menghitung dari histori...",
+    "emptyTitle": "Belum ada peralatan batch",
+    "emptyBody": "Laporan batch membaca tag langkah setiap kristaliser, reaktor atau filter press. Buat proyek dari template fraksinasi kering, atau tandai tag langkah dengan source_config.batch (lihat docs/templates.md).",
+    "batches_one": "{{count}} batch",
+    "batches_other": "{{count}} batch",
+    "utilities": "Utilitas hari ini",
+    "running": "berjalan",
+    "avgCycle": "rata-rata siklus",
+    "batch": "Batch",
+    "start": "Mulai",
+    "end": "Selesai",
+    "cycle": "Siklus",
+    "steps": "Langkah",
+    "none": "Tidak ada batch yang selesai hari ini."
   }
 }

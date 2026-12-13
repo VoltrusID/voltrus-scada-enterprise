@@ -15,6 +15,7 @@
 
 pub mod ai;
 pub mod audit;
+pub mod batch;
 pub mod branding;
 pub mod chat;
 pub mod compliance;

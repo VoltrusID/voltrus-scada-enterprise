@@ -75,5 +75,25 @@
       "outside_window": "Außerhalb des Fensters (verworfen)",
       "degenerate": "Zu wenige Punkte (verworfen)"
     }
+  },
+  "batch": {
+    "title": "Chargenberichte",
+    "day": "Tag",
+    "dailyPdf": "Tagesbericht (PDF)",
+    "csv": "CSV",
+    "computing": "Wird aus der Historie berechnet...",
+    "emptyTitle": "Noch keine Chargenanlagen",
+    "emptyBody": "Chargenberichte lesen den Schritt-Tag jedes Kristallisators, Reaktors oder jeder Presse. Legen Sie ein Projekt aus der Vorlage Trockenfraktionierung an oder kennzeichnen Sie einen Schritt-Tag mit source_config.batch (siehe docs/templates.md).",
+    "batches_one": "{{count}} Charge",
+    "batches_other": "{{count}} Chargen",
+    "utilities": "Versorgung heute",
+    "running": "läuft",
+    "avgCycle": "mittlerer Zyklus",
+    "batch": "Charge",
+    "start": "Start",
+    "end": "Ende",
+    "cycle": "Zyklus",
+    "steps": "Schritte",
+    "none": "An diesem Tag endete keine Charge."
   }
 }

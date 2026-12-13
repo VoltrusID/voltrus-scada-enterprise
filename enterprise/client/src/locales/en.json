@@ -382,5 +382,25 @@
       "outside_window": "Outside the window (dropped)",
       "degenerate": "Too few points (dropped)"
     }
+  },
+  "batch": {
+    "title": "Batch reports",
+    "day": "Day",
+    "dailyPdf": "Daily report (PDF)",
+    "csv": "CSV",
+    "computing": "Computing from the history...",
+    "emptyTitle": "No batch equipment yet",
+    "emptyBody": "Batch reports read the step tag of each crystalliser, reactor or press. Create a project from the dry fractionation template, or mark a step tag with source_config.batch (see docs/templates.md).",
+    "batches_one": "{{count}} batch",
+    "batches_other": "{{count}} batches",
+    "utilities": "Utilities today",
+    "running": "running",
+    "avgCycle": "average cycle",
+    "batch": "Batch",
+    "start": "Start",
+    "end": "End",
+    "cycle": "Cycle",
+    "steps": "Steps",
+    "none": "No batch ended this day."
   }
 }

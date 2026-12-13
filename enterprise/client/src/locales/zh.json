@@ -75,5 +75,25 @@
       "outside_window": "在窗口外（已丢弃）",
       "degenerate": "点数过少（已丢弃）"
     }
+  },
+  "batch": {
+    "title": "批次报告",
+    "day": "日期",
+    "dailyPdf": "日报 (PDF)",
+    "csv": "CSV",
+    "computing": "正在根据历史数据计算...",
+    "emptyTitle": "尚无批次设备",
+    "emptyBody": "批次报告读取每台结晶器、反应器或压滤机的步骤标签。请用干法分提模板创建项目，或在步骤标签上设置 source_config.batch（见 docs/templates.md）。",
+    "batches_one": "{{count}} 批",
+    "batches_other": "{{count}} 批",
+    "utilities": "今日公用工程",
+    "running": "进行中",
+    "avgCycle": "平均周期",
+    "batch": "批次",
+    "start": "开始",
+    "end": "结束",
+    "cycle": "周期",
+    "steps": "步骤",
+    "none": "当天没有结束的批次。"
   }
 }
