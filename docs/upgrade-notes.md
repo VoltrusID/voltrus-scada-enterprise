@@ -3,6 +3,15 @@
 Changes in behaviour of the Enterprise add-on that can need action when
 upgrading. Core changes are in `core/docs/upgrade-notes.md`. Newest first.
 
+## v0.74.0
+
+Nothing needs action. Core v0.71.0 (second industry template: edible-oil
+physical refinery; recipes move the simulation; tag renames reach batch and
+production definitions). New in the add-on: **production reports**
+(Integrator, [production-reports.md](enterprise/production-reports.md)): shift
+and daily figures of continuous lines computed from the historian,
+`GET /api/v1/production/…`, web tab Insights › Production Reports.
+
 ## v0.73.0
 
 Nothing needs action. Core v0.70.0 (industry templates, the first being an

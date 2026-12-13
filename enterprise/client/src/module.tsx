@@ -10,6 +10,7 @@ import { CompliancePanel, ESignaturesTab } from './panels/CompliancePanel'
 import { EnergyPanel } from './panels/EnergyPanel'
 import { EnergyOrdersPanel } from './panels/EnergyOrdersPanel'
 import { BatchReportsPanel } from './panels/BatchReportsPanel'
+import { ProductionReportsPanel } from './panels/ProductionReportsPanel'
 import { HubManager } from './panels/HubManager'
 import { InTouchScreensPanel } from './panels/InTouchScreensPanel'
 import { LicensePanel } from './panels/LicensePanel'
@@ -63,6 +64,11 @@ const ENERGY_ORDER_PATHS = (
     <rect x="3" y="4" width="18" height="16" rx="2" />
     <path d="M7 9h4M7 13h3M7 17h2" />
     <path d="M16 7l-2 5h3l-2 5" />
+  </>
+)
+const PRODUCTION_PATHS = (
+  <>
+    <path d="M3 21V10l5 3V10l5 3V10l5 3V4h3v17z" /><path d="M7 17h2m4 0h2" />
   </>
 )
 const BATCH_PATHS = (
@@ -148,6 +154,16 @@ const enterprise: EnterpriseClientModule = {
         <FeatureGate flag="pdf_reporting" tier="Integrator" title="Batch reports" icon={svg(BATCH_PATHS, 28)}
           description="Per-batch records and a daily report of crystallisers, presses and other batch equipment: cycle and step times, yields, energy.">
           <BatchReportsPanel />
+        </FeatureGate>
+      ),
+    },
+    {
+      // Production reports: the continuous-process twin of batch reports (same licence).
+      id: 'production-reports', label: 'Production Reports', group: 'Insights', icon: svg(PRODUCTION_PATHS),
+      render: () => (
+        <FeatureGate flag="pdf_reporting" tier="Integrator" title="Production reports" icon={svg(PRODUCTION_PATHS, 28)}
+          description="Shift and daily reports of continuous lines: feed and product, loss and yield, chemicals and energy per tonne, vacuum and quality.">
+          <ProductionReportsPanel />
         </FeatureGate>
       ),
     },

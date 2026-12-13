@@ -92,7 +92,7 @@ function UnitTable({ u, offset, tz }: { u: UnitReport; offset: number; tz: strin
       {b.values.map(c => <td key={c.name} style={num}>{fmtCell(c)}</td>)}
       <td style={td}>
         {!running && (
-          <a href={`${BATCH_BASE}/record.pdf?unit=${encodeURIComponent(u.unit)}&start=${b.start}&tz=${encodeURIComponent(tz)}`}>PDF</a>
+          <a style={{ color: 'var(--cyan)' }} href={`${BATCH_BASE}/record.pdf?unit=${encodeURIComponent(u.unit)}&start=${b.start}&tz=${encodeURIComponent(tz)}`}>PDF</a>
         )}
       </td>
     </tr>

@@ -402,5 +402,21 @@
     "cycle": "Cycle",
     "steps": "Steps",
     "none": "No batch ended this day."
+  },
+  "production": {
+    "title": "Production reports",
+    "day": "Production day",
+    "dailyPdf": "Daily report (PDF)",
+    "csv": "CSV",
+    "computing": "Computing from the history...",
+    "emptyTitle": "No production line yet",
+    "emptyBody": "Production reports read the flows, analysers and meters of a continuous line. Create a project from the physical refinery template, or mark a tag with source_config.production (see docs/templates.md).",
+    "unit": "Unit",
+    "wholeDay": "Day",
+    "shiftPdf": "Shift PDF",
+    "production": "Production and consumption",
+    "keyFigures": "Key figures",
+    "meters": "Utility meters, production day",
+    "note": "Flows are integrated over time and averages are time-weighted, from the historian. * = still running."
   }
 }

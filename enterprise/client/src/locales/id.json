@@ -402,5 +402,21 @@
     "cycle": "Siklus",
     "steps": "Langkah",
     "none": "Tidak ada batch yang selesai hari ini."
+  },
+  "production": {
+    "title": "Laporan produksi",
+    "day": "Hari produksi",
+    "dailyPdf": "Laporan harian (PDF)",
+    "csv": "CSV",
+    "computing": "Menghitung dari histori...",
+    "emptyTitle": "Belum ada lini produksi",
+    "emptyBody": "Laporan produksi membaca aliran, analyzer dan meter dari lini kontinu. Buat proyek dari template refinery fisik, atau tandai tag dengan source_config.production (lihat docs/templates.md).",
+    "unit": "Satuan",
+    "wholeDay": "Hari",
+    "shiftPdf": "PDF shift",
+    "production": "Produksi dan konsumsi",
+    "keyFigures": "Angka kunci",
+    "meters": "Meter utilitas, hari produksi",
+    "note": "Aliran diintegrasikan terhadap waktu dan rata-rata berbobot waktu, dari histori. * = masih berjalan."
   }
 }

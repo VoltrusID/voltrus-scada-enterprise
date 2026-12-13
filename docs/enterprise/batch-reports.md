@@ -39,6 +39,11 @@ batches per day, average cycle and step times, olein and stearin tonnes, average
 olein yield and final temperature, batch energy, and the presses' cycles,
 maximum feed and squeeze pressure and filtrate.
 
+The physical refinery template declares its two leaf filters (F-401A/B) as
+batch units, so their filtration cycles appear here too; its shift and daily
+figures are in the [production reports](production-reports.md). Renaming a
+tag rewrites the refs to it in the batch definitions (core v0.71.0).
+
 ## Web
 
 Insights › **Batch Reports**: a day picker, summary cards per kind of unit and

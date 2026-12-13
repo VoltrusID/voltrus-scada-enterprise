@@ -25,6 +25,7 @@ pub mod hub;
 pub mod intouch_screens;
 pub mod licensing;
 pub mod mobile;
+pub mod production;
 pub mod reports;
 mod routes;
 mod runtime;
