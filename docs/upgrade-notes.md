@@ -3,6 +3,14 @@
 Changes in behaviour of the Enterprise add-on that can need action when
 upgrading. Core changes are in `core/docs/upgrade-notes.md`. Newest first.
 
+## v0.76.1
+
+Nothing needs action. Core v0.73.1: value labels in 3D screens no longer
+overlap where equipment stands close. A label moves to the nearest free spot
+with a leader line to its equipment, keeps clear of the panels over the view,
+and labels with no room at the current zoom show on hover or click
+(`core/docs/scene-3d.md`).
+
 ## v0.76.0
 
 Nothing needs action. Core v0.73.0: **3D screens** (live 3D plant layouts
