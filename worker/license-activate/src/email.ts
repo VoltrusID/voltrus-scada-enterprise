@@ -23,14 +23,14 @@ export async function verifyUnsubToken(email: string, token: string, secret: str
   const expected = await unsubToken(email, secret);
   return expected === token;
 }
-const CROSS_SELL: Record<string, { name: string; url: string; why: string }> = {
+export const CROSS_SELL: Record<string, { name: string; url: string; why: string }> = {
   "modbus-poll": { name: "Serial Terminal", url: "https://voltrus.id/serial-terminal/", why: "RS485 adapters, hex views, and the same Modbus RTU wire you are already polling" },
   "serial-terminal": { name: "Modbus Poll", url: "https://voltrus.id/modbus-poll/", why: "poll registers and coils over the serial links you are debugging" },
   "bacnet-explorer": { name: "Modbus Poll", url: "https://voltrus.id/modbus-poll/", why: "most BACnet sites also speak Modbus on the same controller" },
   "enip-explorer": { name: "DNP3 Explorer", url: "https://voltrus.id/dnp3-explorer/", why: "utilities running Allen-Bradley usually run DNP3 on the SCADA side" },
   "dnp3-explorer": { name: "EtherNet/IP Explorer", url: "https://voltrus.id/enip-explorer/", why: "the same substations usually have Allen-Bradley gear on the LAN" },
   "opcua-explorer": { name: "S7 Explorer", url: "https://voltrus.id/s7-explorer/", why: "Siemens shops expose both OPC-UA and S7 \u2014 cover both without TIA Portal" },
-  "s7-explorer": { name: "OPC-UA Explorer", url: "https://voltrus.id/opcua-explorer/", why: "modern S7-1500s expose OPC-UA servers you can browse natively" },
+  "s7-explorer": { name: "OPC UA Explorer", url: "https://voltrus.id/opcua-explorer/", why: "modern S7-1500s expose OPC-UA servers you can browse natively" },
   "mqtt-explorer": { name: "Modbus Poll", url: "https://voltrus.id/modbus-poll/", why: "poll the devices feeding your MQTT broker, then publish the values" },
   "mqtt-client": { name: "Modbus Poll", url: "https://voltrus.id/modbus-poll/", why: "poll the devices feeding your MQTT broker, then publish the values" },
   "nats-explorer": { name: "MQTT Explorer", url: "https://voltrus.id/mqtt-explorer/", why: "the edge devices upstream of NATS usually speak MQTT first" },
@@ -40,7 +40,11 @@ const CROSS_SELL: Record<string, { name: string; url: string; why: string }> = {
   "voltrus-hmi": { name: "Voltrus SCADA", url: "https://voltrus.id/voltrus-scada/", why: "dashboards plus alarms, history, and drivers in one binary" },
   "voltrus-gateway": { name: "Voltrus SCADA", url: "https://voltrus.id/voltrus-scada/", why: "the gateway feeds SCADA \u2014 monitor everything it proxies" }
 };
-const BUNDLE_URL = "https://voltrus.id/mactools/";
+/** The Explorers page (voltrus.id/mactools/ 301s here since MacTools was retired on 2026-11-25). */
+export const BUNDLE_URL = "https://voltrus.id/explorers/";
+const BUNDLE_NAME = "Voltrus Explorers";
+/** Cross-sell for a product without its own CROSS_SELL entry. */
+export const CROSS_SELL_FALLBACK = { name: BUNDLE_NAME, url: BUNDLE_URL, why: "one desktop app for every industrial protocol on your site" };
 function layout(title: string, bodyHtml: string, token: string, base: string): { html: string } {
   const unsubUrl = `${base}?token=${token}`;
   const html = `<!DOCTYPE html><html><body style="margin:0;padding:0;background:#0e0f11;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:#e8e6e3;">
@@ -88,7 +92,7 @@ export async function renderDay0(env: Env, email: string, productName: string): 
   return { subject: `Your ${productName} license is ready`, html, text };
 }
 export async function renderDay3(env: Env, email: string, productName: string): Promise<EmailMessage> {
-  const cross = CROSS_SELL[productName] ?? { name: "the MacTools suite", url: "https://voltrus.id/mactools/", why: "one toolbox for every protocol on your site" };
+  const cross = CROSS_SELL[productName] ?? CROSS_SELL_FALLBACK;
   const bodyHtml = `<p style="margin:0 0 12px;font-size:15px;line-height:1.6;color:#c9c6c2;">Hope ${productName} is earning its keep. A heads-up from the same toolbox:</p>
 <p style="margin:0 0 12px;font-size:16px;line-height:1.5;color:#f2f0ed;"><strong>${cross.name}</strong> \u2014 ${cross.why}.</p>
 <p style="margin:0 0 20px;font-size:15px;line-height:1.6;color:#c9c6c2;">Same native Mac build, same one-time pricing.</p>
@@ -103,15 +107,15 @@ export async function renderDay3(env: Env, email: string, productName: string): 
   return { subject: `Pairs well with your ${productName}`, html, text };
 }
 export async function renderDay10(env: Env, email: string, productName: string): Promise<EmailMessage> {
-  const bodyHtml = `<p style="margin:0 0 12px;font-size:15px;line-height:1.6;color:#c9c6c2;">If ${productName} is now part of your daily kit, the rest of the MacTools suite likely is too \u2014 Modbus, BACnet, EtherNet/IP, DNP3, OPC-UA, S7, MQTT, serial, in one native toolbox.</p>
-<p style="margin:0 0 20px;font-size:15px;line-height:1.6;color:#c9c6c2;">Grab the tools you're missing on the suite page \u2014 bundles are on the way for multi-tool buyers, and existing customers hear first.</p>
-<p style="margin:0;"><a href="${BUNDLE_URL}" style="display:inline-block;padding:11px 22px;background:#6ea8fe;color:#101216;border-radius:8px;font-size:14px;font-weight:600;text-decoration:none;">Browse the MacTools suite</a></p>`;
+  const bodyHtml = `<p style="margin:0 0 12px;font-size:15px;line-height:1.6;color:#c9c6c2;">If ${productName} is now part of your daily kit, the other ${BUNDLE_NAME} likely are too \u2014 one desktop app per protocol: Modbus, BACnet, EtherNet/IP, DNP3, OPC UA, S7, MQTT, serial and BLE.</p>
+<p style="margin:0 0 20px;font-size:15px;line-height:1.6;color:#c9c6c2;">Grab the ones you're missing on the Explorers page.</p>
+<p style="margin:0;"><a href="${BUNDLE_URL}" style="display:inline-block;padding:11px 22px;background:#6ea8fe;color:#101216;border-radius:8px;font-size:14px;font-weight:600;text-decoration:none;">Browse ${BUNDLE_NAME}</a></p>`;
   const { html, text } = await render(
     env,
     email,
     "The rest of the toolbox",
     bodyHtml,
-    `If ${productName} is part of your daily kit, see the rest of the MacTools suite \u2014 every industrial protocol, one native toolbox: ${BUNDLE_URL}`
+    `If ${productName} is part of your daily kit, see the other ${BUNDLE_NAME} \u2014 one desktop app per industrial protocol: ${BUNDLE_URL}`
   );
   return { subject: "The rest of the Voltrus toolbox", html, text };
 }
