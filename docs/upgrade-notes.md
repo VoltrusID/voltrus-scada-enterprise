@@ -3,6 +3,28 @@
 Changes in behaviour of the Enterprise add-on that can need action when
 upgrading. Core changes are in `core/docs/upgrade-notes.md`. Newest first.
 
+## v0.77.0
+
+Core v0.74.0: OPC UA client fixes, found testing against Prosys OPC UA
+Simulation Server 2026.2.4 and other real servers. The details are in
+`core/docs/upgrade-notes.md`. What can need action:
+
+* **Values no longer freeze after an OPC UA server restart.** Before, they
+  stayed at the last reading, still Good, until Voltrus restarted. Now the
+  device goes Offline with BadCommFailure values, and a new session starts.
+  Alarms on bad quality and the device offline events now fire for such an
+  outage.
+* **Nodes that hold no number** (strings, arrays, structures, refused nodes)
+  show BadConfigError instead of no value.
+* **GUID node ids** are sent in the standard byte order. Ids saved from an
+  older Browse still work; add them again from Browse to store the standard
+  form.
+
+Also fixed: secure connections by IP address, URLs without the server's
+path, clear errors when a server rejects the Voltrus certificate or a
+password, large values, and Browse into folders and objects. The add-on
+itself has no change.
+
 ## v0.76.1
 
 Nothing needs action. Core v0.73.1: value labels in 3D screens no longer
