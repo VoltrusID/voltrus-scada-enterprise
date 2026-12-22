@@ -3,6 +3,14 @@
 Changes in behaviour of the Enterprise add-on that can need action when
 upgrading. Core changes are in `core/docs/upgrade-notes.md`. Newest first.
 
+## v0.77.2
+
+Nothing needs action. Core v0.74.2: the script engine moves to rquickjs
+0.15, whose QuickJS fixes known use-after-free bugs (RUSTSEC-2026-0709).
+Scripts behave as before: the same globals, tag API, limits and error
+messages; a source with a NUL byte is still refused. The add-on itself has
+no change.
+
 ## v0.77.1
 
 Nothing needs action. Core v0.74.1: security updates to dependencies.

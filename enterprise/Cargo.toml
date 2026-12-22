@@ -3,7 +3,7 @@
 
 [package]
 name = "voltrus-enterprise"
-version = "0.77.1"
+version = "0.77.2"
 edition = "2024"
 license-file = "LICENSE"
 publish = false
