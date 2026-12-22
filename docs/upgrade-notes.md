@@ -3,6 +3,14 @@
 Changes in behaviour of the Enterprise add-on that can need action when
 upgrading. Core changes are in `core/docs/upgrade-notes.md`. Newest first.
 
+## v0.77.1
+
+Nothing needs action. Core v0.74.1: security updates to dependencies.
+The embedded MQTT broker no longer includes MQTT over WebSockets (it was
+never started; the broker listens on TCP only), which removes the library
+behind RUSTSEC-2026-0694. crossbeam-epoch is updated to 0.9.21
+(RUSTSEC-2026-0204). The add-on itself has no change.
+
 ## v0.77.0
 
 Core v0.74.0: OPC UA client fixes, found testing against Prosys OPC UA
