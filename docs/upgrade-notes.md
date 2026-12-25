@@ -3,6 +3,28 @@
 Changes in behaviour of the Enterprise add-on that can need action when
 upgrading. Core changes are in `core/docs/upgrade-notes.md`. Newest first.
 
+## v0.77.3
+
+Core v0.74.3 plus fixes to the InTouch window conversion:
+
+* **S7 values show on converted windows.** A converted window binds S7 tags
+  by device name (`{PLC_MIX/lt101}`), but the web client and writes look tags
+  up by device id, so every S7 value and S7-driven colour stayed blank. The
+  project import now stores the device id in those refs (core). Windows
+  converted with an earlier version keep the old refs: convert and import
+  them again.
+* **No restart after the tag import.** S7 and OPC UA devices created by the
+  InTouch tag import start polling at once (core), and the generated screens
+  show without reloading the page.
+* **Windows converted before their tags** now get a clear message ("Import
+  the InTouch tag database first…", HTTP 400) in the InTouch windows panel,
+  instead of "Internal server error".
+* Card sparklines on narrow tags (a 0–1 power factor) get a sensible axis, and
+  a server started with `devices: []` no longer creates the PLTS demo screens
+  (core).
+* Developer test node only: `voltrus import intouch-screens` accepts the stub
+  licence the server already used.
+
 ## v0.77.2
 
 Nothing needs action. Core v0.74.2: the script engine moves to rquickjs

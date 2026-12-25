@@ -16,8 +16,8 @@
 use axum::Json;
 use axum::extract::{Extension, Multipart, State};
 use serde_json::{Value, json};
-use voltrus::api::{AppError, AppState, AuthUser, ImportOptions, run_import};
-use voltrus::project_yaml::Mode;
+use voltrus::api::{AppError, AppState, AuthUser, ImportError, ImportOptions, run_import};
+use voltrus::project_yaml::{InvalidProject, Mode};
 
 use super::{App, Options, convert};
 
@@ -103,13 +103,24 @@ pub async fn import_screens(
             ImportOptions::default(),
         )
         .await
-        .map_err(|e| AppError::bad_request(e.to_string()))?
+        .map_err(|e| match &e {
+            ImportError::Invalid(invalid) => {
+                tags_missing(invalid).unwrap_or_else(|| AppError::bad_request(e.to_string()))
+            }
+            _ => AppError::bad_request(e.to_string()),
+        })?
     } else {
         let doc = voltrus::project_yaml::parse_project_yaml(&yaml)
             .map_err(|e| AppError::bad_request(format!("{e:#}")))?;
         voltrus::project_yaml::plan_import(&state.storage, &doc, Mode::Merge)
             .await
-            .map_err(AppError)?
+            .map_err(
+                |e| match e.chain().find_map(|c| c.downcast_ref::<InvalidProject>()) {
+                    Some(invalid) => tags_missing(invalid)
+                        .unwrap_or_else(|| AppError::bad_request(invalid.to_string())),
+                    None => AppError(e),
+                },
+            )?
     };
     if apply {
         let t = &conversion.report.totals;
@@ -133,4 +144,63 @@ pub async fn import_screens(
         out["project_yaml"] = json!(yaml);
     }
     Ok(Json(out))
+}
+
+/// The converted windows use tags the project does not have, which happens
+/// when the windows are converted before the tag database is imported: a
+/// 400 that says so, naming a few of the tags.
+fn tags_missing(invalid: &InvalidProject) -> Option<AppError> {
+    let mut refs: Vec<&str> = invalid
+        .0
+        .iter()
+        .filter_map(|i| i.message.strip_prefix("unknown tag '")?.strip_suffix('\''))
+        .collect();
+    if refs.is_empty() {
+        return None;
+    }
+    refs.sort_unstable();
+    refs.dedup();
+    let shown: Vec<&str> = refs.iter().take(5).copied().collect();
+    let more = if refs.len() > shown.len() {
+        format!(" and {} more", refs.len() - shown.len())
+    } else {
+        String::new()
+    };
+    Some(AppError::bad_request(format!(
+        "The windows use {} tag(s) that are not in this project yet ({}{more}). \
+         Import the InTouch tag database first (Menu > InTouch Import, with the same DB.CSV), \
+         then convert the windows again.",
+        refs.len(),
+        shown.join(", ")
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use voltrus::project_yaml::{Issue, Severity};
+
+    fn issue(message: &str) -> Issue {
+        Issue {
+            severity: Severity::Error,
+            at: "screens[line_1].scada.equipment[3].config.bindings.fill".into(),
+            message: message.into(),
+        }
+    }
+
+    #[test]
+    fn windows_before_their_tags_say_to_import_the_tags_first() {
+        let refs: Vec<String> = (1..=7)
+            .map(|i| format!("unknown tag 'PLC_CIP/t{i}'"))
+            .collect();
+        let mut issues: Vec<Issue> = refs.iter().map(|m| issue(m)).collect();
+        issues.push(issue("unknown tag 'PLC_CIP/t1'"));
+        let err = tags_missing(&InvalidProject(issues)).expect("a 400");
+        let text = format!("{:#}", err.0);
+        assert!(text.contains("7 tag(s)"), "{text}");
+        assert!(text.contains("PLC_CIP/t1, PLC_CIP/t2"), "{text}");
+        assert!(text.contains("and 2 more"), "{text}");
+        assert!(text.contains("Menu > InTouch Import"), "{text}");
+        assert!(tags_missing(&InvalidProject(vec![issue("unknown script 's'")])).is_none());
+    }
 }

@@ -19,6 +19,20 @@ use voltrus_enterprise::Enterprise;
 
 struct TestNode(Enterprise);
 
+/// A valid Enterprise licence without a signature.
+fn stub_license() -> LicenseStatus {
+    LicenseStatus::Valid {
+        license_key: "ha-test-node".into(),
+        expires_at: None,
+        days_remaining: None,
+        tier: Some("enterprise".into()),
+        grace: false,
+        legacy_white_label: false,
+        site: None,
+        support_until: None,
+    }
+}
+
 impl Extension for TestNode {
     fn name(&self) -> &'static str {
         "enterprise (ha test node)"
@@ -35,18 +49,7 @@ impl Extension for TestNode {
         if std::env::var("VOLTRUS_TEST_LICENSE").as_deref() == Ok("real") {
             return self.0.resolve_license(storage);
         }
-        Box::pin(async {
-            LicenseStatus::Valid {
-                license_key: "ha-test-node".into(),
-                expires_at: None,
-                days_remaining: None,
-                tier: Some("enterprise".into()),
-                grace: false,
-                legacy_white_label: false,
-                site: None,
-                support_until: None,
-            }
-        })
+        Box::pin(async { stub_license() })
     }
 
     fn cli_help(&self) -> &'static str {
@@ -54,6 +57,10 @@ impl Extension for TestNode {
     }
 
     fn handle_cli<'a>(&'a self, args: &'a [String]) -> BoxFuture<'a, bool> {
+        // The add-on's commands (`import intouch-screens`) check the same stub licence.
+        if std::env::var("VOLTRUS_TEST_LICENSE").as_deref() != Ok("real") {
+            voltrus_enterprise::licensing::set_test_cli_license(stub_license());
+        }
         self.0.handle_cli(args)
     }
 

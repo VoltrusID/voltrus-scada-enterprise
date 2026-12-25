@@ -129,9 +129,7 @@ async fn run(args: &[String]) {
     };
 
     let storage = open_storage(&config_path);
-    let tier = crate::licensing::resolve_license_status(&storage)
-        .await
-        .tier();
+    let tier = crate::licensing::resolve_cli_license(&storage).await.tier();
     if !super::licensed(tier) {
         die(super::LICENCE_MESSAGE);
     }
