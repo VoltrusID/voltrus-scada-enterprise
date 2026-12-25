@@ -4506,7 +4506,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "voltrus"
-version = "0.74.2"
+version = "0.74.3"
 dependencies = [
  "anyhow",
  "argon2",
@@ -4582,7 +4582,7 @@ dependencies = [
 
 [[package]]
 name = "voltrus-enterprise"
-version = "0.77.2"
+version = "0.77.3"
 dependencies = [
  "anyhow",
  "axum 0.8.9",
