@@ -1,0 +1,9 @@
+# Windows (MSVC): link Microsoft's C runtime into the programs of the Windows
+# installer. By default they need VCRUNTIME140.dll, which a clean Windows does
+# not have, so they would not start there. release.yml checks the built programs.
+# Cargo reads this file from the working directory, not from --manifest-path, so
+# a config file in core/ does not apply to builds started here.
+# A RUSTFLAGS environment variable replaces these flags; to add flags to a
+# Windows build, set CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS instead.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]
