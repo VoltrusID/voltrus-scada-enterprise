@@ -48,10 +48,12 @@ plan without running any remote command; `--skip-upload` (`--build-only` in
    `windows-2025`, installed and uninstalled on the runner by core's
    `native/scripts/station-windows.ps1`; the console is built with
    `VOLTRUS_RELEASE_VERSION` set to the tag, so its status bar and Settings > About
-   show this release, with core's version beside it), and attaches them, with `SHA256SUMS`, to a
+   show this release, with core's version beside it; the C runtime is linked in by
+   `.cargo/config.toml`, because a clean Windows has no `VCRUNTIME140.dll`, and the
+   build fails if either program needs it), and attaches them, with `SHA256SUMS`, to a
    GitHub release. The installer is not code-signed: SmartScreen warns before it runs.
    Started by hand (`gh workflow run release.yml --ref <branch>`) or by a pull request
-   that changes the workflow or `release.sh`, the same workflow is a dry run: it builds
+   that changes the workflow, `release.sh` or `.cargo/config.toml`, the same workflow is a dry run: it builds
    and checks everything and publishes nothing.
 3. Publish to R2 and D1, which is where customers download from
    (`dl-voltrus-scada.voltrus.id`): download the assets into `target/release-artifacts`

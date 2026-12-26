@@ -9,8 +9,8 @@ name: Release
 # to R2 and D1 afterwards, download the release assets into target/release-artifacts and
 # run ./release.sh --upload-only (see docs/official-build.md).
 #
-# Run by hand (workflow_dispatch), or on a pull request that changes this workflow or
-# release.sh, it is a dry run: everything is built and named after the version in
+# Run by hand (workflow_dispatch), or on a pull request that changes this workflow,
+# release.sh or .cargo/config.toml, it is a dry run: everything is built and named after the version in
 # enterprise/Cargo.toml, the Windows installer is installed and uninstalled on the
 # runner, the files are kept as workflow artifacts and nothing is published. No signing
 # secrets are used: the Windows installer is not code-signed.
@@ -31,6 +31,7 @@ on:
     paths:
       - .github/workflows/release.yml
       - release.sh
+      - .cargo/config.toml
   workflow_dispatch:
 
 env:
@@ -155,7 +156,8 @@ jobs:
   # (core/native/packaging/windows/voltrus-scada.iss) carrying the official
   # (Enterprise) server, with the enterprise web client embedded, and core's
   # native console. The server runs as the VoltrusSCADA service. Built with MSVC
-  # on Windows; the installer is not code-signed.
+  # on Windows, the C runtime linked in (.cargo/config.toml); the installer is not
+  # code-signed.
   windows-installer:
     name: windows-x86_64-setup
     needs: [version, client]
@@ -208,6 +210,31 @@ jobs:
           # The installed server must be the Enterprise build.
           $help = & bin/voltrus.exe --help | Out-String
           if ($help -notmatch '--license-status') { throw 'bin/voltrus.exe is not the Enterprise build (no licence commands in --help)' }
+
+      # A clean Windows has no Visual C++ runtime, so programs that need it do not
+      # start there. This runner has it: installing below would not show the fault.
+      # Remove this step once core's installer-windows.ps1 does the check itself
+      # (core/native/scripts/check-windows-imports.py exists).
+      - name: Check the programs need no Visual C++ runtime
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $dumpbin = & $vswhere -latest -products * -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -Last 1
+          if (-not $dumpbin) { throw 'dumpbin.exe not found' }
+          $failed = $false
+          foreach ($exe in 'bin/voltrus.exe', 'bin/voltrus-native.exe') {
+            # Normal and delay-loaded imports.
+            $out = & $dumpbin /nologo /dependents $exe
+            if ($LASTEXITCODE -ne 0) { throw "dumpbin failed on $exe ($LASTEXITCODE): $out" }
+            $dlls = @($out | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^\S+\.dll$' })
+            if ($dlls -notcontains 'kernel32.dll') { throw "could not read the imports of ${exe}: $out" }
+            Write-Host "$exe needs: $($dlls -join ', ')"
+            $runtime = @($dlls | Where-Object { $_ -match '^(vcruntime|msvcp|msvcr|concrt|vcomp)' })
+            if ($runtime) {
+              Write-Host "::error::$exe needs $($runtime -join ', '), which a clean Windows does not have (see .cargo/config.toml)"
+              $failed = $true
+            }
+          }
+          if ($failed) { exit 1 }
 
       - name: Installer
         run: |
