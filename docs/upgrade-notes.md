@@ -3,6 +3,38 @@
 Changes in behaviour of the Enterprise add-on that can need action when
 upgrading. Core changes are in `core/docs/upgrade-notes.md`. Newest first.
 
+## v0.78.0
+
+Core v0.75.0 (from v0.74.3). The add-on itself has no change. Every item is in
+[Core's upgrade notes](https://github.com/VoltrusID/voltrus-scada/blob/v0.75.0/docs/upgrade-notes.md)
+under v0.75.0, v0.74.5 and v0.74.4; that page uses Core's version numbers. What
+needs action:
+
+* **CSV files from a tag's CSV button were not measurements. Action: discard
+  them and export the period again after the upgrade.** In every version up to
+  and including v0.77.3 that export (`GET /api/v1/export/csv`) held generated
+  numbers, not the stored history. The stored history itself, its charts,
+  `GET /api/v1/data/export`, the native console's CSV export and reports are not
+  affected.
+* **Voltrus PLC tags never raised their limit alarms.** A tag of a Voltrus PLC
+  device showed 0.00 as a normal value. Existing tags are repaired at the first
+  start. **Action:** check the alarm limits set on them, because they raise
+  alarms from now on.
+* **Writing to Voltrus PLC tags** from screens, flows and recipes works. **Action:**
+  update the PLC's runtime first: older ESP32 firmware forces the variable and
+  drops the decimals. Voltrus PLCs on Linux can now be read.
+* **Quick Start connects the PLC.** Before, it said so but saved no device, and
+  its tags stayed offline. **Action** where it was used: delete the empty screen
+  and tags it left, then run it again.
+* **Shift reports follow the time zone of the computer that shows them**, not
+  UTC. **Action:** upgrade the native console together with the server.
+* **IEC 104 stations** whose clock runs well behind the server's: sync the clock,
+  or their changes can be taken as old ones.
+* **The Windows installer works on a clean PC.** The programs needed Microsoft's
+  Visual C++ runtime, which Windows does not include, and Setup ended with "this
+  computer could not be set up as a station". **Action** if that happened: run
+  the new Setup. The Windows zip never had this problem.
+
 ## v0.77.3
 
 Core v0.74.3 plus fixes to the InTouch window conversion:

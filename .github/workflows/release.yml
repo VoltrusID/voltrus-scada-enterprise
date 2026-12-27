@@ -211,31 +211,8 @@ jobs:
           $help = & bin/voltrus.exe --help | Out-String
           if ($help -notmatch '--license-status') { throw 'bin/voltrus.exe is not the Enterprise build (no licence commands in --help)' }
 
-      # A clean Windows has no Visual C++ runtime, so programs that need it do not
-      # start there. This runner has it: installing below would not show the fault.
-      # Remove this step once core's installer-windows.ps1 does the check itself
-      # (core/native/scripts/check-windows-imports.py exists).
-      - name: Check the programs need no Visual C++ runtime
-        run: |
-          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-          $dumpbin = & $vswhere -latest -products * -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -Last 1
-          if (-not $dumpbin) { throw 'dumpbin.exe not found' }
-          $failed = $false
-          foreach ($exe in 'bin/voltrus.exe', 'bin/voltrus-native.exe') {
-            # Normal and delay-loaded imports.
-            $out = & $dumpbin /nologo /dependents $exe
-            if ($LASTEXITCODE -ne 0) { throw "dumpbin failed on $exe ($LASTEXITCODE): $out" }
-            $dlls = @($out | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^\S+\.dll$' })
-            if ($dlls -notcontains 'kernel32.dll') { throw "could not read the imports of ${exe}: $out" }
-            Write-Host "$exe needs: $($dlls -join ', ')"
-            $runtime = @($dlls | Where-Object { $_ -match '^(vcruntime|msvcp|msvcr|concrt|vcomp)' })
-            if ($runtime) {
-              Write-Host "::error::$exe needs $($runtime -join ', '), which a clean Windows does not have (see .cargo/config.toml)"
-              $failed = $true
-            }
-          }
-          if ($failed) { exit 1 }
-
+      # core's installer-windows.ps1 refuses programs that need the Visual C++
+      # runtime, which a clean Windows does not have.
       - name: Installer
         run: |
           $name = "voltrus-$env:RELEASE_TAG-windows-x86_64-setup"
@@ -391,6 +368,6 @@ jobs:
 
           Every file has signed build provenance: check a download with \`gh attestation verify <file> --repo ${GITHUB_REPOSITORY}\`. SBOMs (CycloneDX 1.5) are the \`*-sbom.cdx.json\` files.
 
-          Changes in behaviour that can need action when upgrading are in the open core's upgrade notes:
-          https://github.com/VoltrusID/voltrus-scada/blob/${GITHUB_REF_NAME}/docs/upgrade-notes.md
+          Changes in behaviour that can need action when upgrading are in the upgrade notes:
+          https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/docs/upgrade-notes.md
           NOTES
