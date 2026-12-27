@@ -33,7 +33,11 @@ needs action:
 * **The Windows installer works on a clean PC.** The programs needed Microsoft's
   Visual C++ runtime, which Windows does not include, and Setup ended with "this
   computer could not be set up as a station". **Action** if that happened: run
-  the new Setup. The Windows zip never had this problem.
+  the new Setup. It asks the old program once whether its service runs, so the
+  message "VCRUNTIME140.dll was not found" can appear one more time: choose OK
+  and Setup goes on. An unattended install would wait at that message: delete
+  `C:\Program Files\Voltrus SCADA\voltrus.exe` before it. The Windows zip never
+  had this problem.
 
 ## v0.77.3
 
