@@ -38,6 +38,11 @@ older, read v0.78.0 below too. What to know:
   PC where the Setup of v0.77.3 or older failed. It does not run the program it
   replaces any more, so an unattended install goes through and the old
   `voltrus.exe` need not be deleted first.
+* **Unattended upgrades: close the console first and check Setup's exit code.**
+  When Setup is started silently from another Windows session (SSH, a remote
+  management tool) while someone has the console open, it cannot close it. It
+  then ends with exit code 5, puts the old version back and starts the service
+  again. This is not new in this version.
 * **Quick Start leaves gauges room above the scanned value.** Existing gauges
   keep their range: change it in the Data Manager where it is too small.
 
