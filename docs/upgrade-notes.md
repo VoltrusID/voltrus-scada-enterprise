@@ -3,6 +3,16 @@
 Changes in behaviour of the Enterprise add-on that can need action when
 upgrading. Core changes are in `core/docs/upgrade-notes.md`. Newest first.
 
+## v0.78.3
+
+Core v0.75.3 (from v0.75.2). No action needed. The command-line database
+tools work again: `voltrus db stats`, `voltrus db vacuum`, `voltrus egress
+list|run` and project export/import stopped at once with "Cannot start a
+runtime from within a runtime" in v0.78.2 and earlier. `voltrus db vacuum`
+(server stopped) is how an existing database gives back the space that
+retention frees and switches to incremental mode, see
+[Core's retention page](https://github.com/VoltrusID/voltrus-scada/blob/v0.75.3/docs/retention.md).
+
 ## v0.78.2
 
 Core v0.75.2 (from v0.75.1) and a fix for shared demo accounts in the
