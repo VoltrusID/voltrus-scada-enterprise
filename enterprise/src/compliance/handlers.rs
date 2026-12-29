@@ -277,7 +277,8 @@ fn refused(status: StatusCode, error: &str) -> Response {
 }
 
 /// Check the signer's password again. `None` when it is right; otherwise the
-/// response to send. Failures count towards the same lockout as sign-in.
+/// response to send. Failures count towards the same lockout as sign-in,
+/// except for a shared demo account, which is refused before any check.
 async fn reauthenticate(state: &AppState, username: &str, password: &str) -> Option<Response> {
     if password.is_empty() {
         return Some(refused(
@@ -306,6 +307,15 @@ async fn reauthenticate(state: &AppState, username: &str, password: &str) -> Opt
         return Some(refused(
             StatusCode::FORBIDDEN,
             "this account is locked or disabled and cannot sign",
+        ));
+    }
+    // A shared demo login (`shared_accounts`) is many people: it signs
+    // nothing, and its wrong passwords are not counted, so one visitor can
+    // never lock it or end the other visitors' sessions.
+    if state.public_demo.is_shared(&user.username, &user.role) {
+        return Some(refused(
+            StatusCode::FORBIDDEN,
+            "a shared demo account can't sign",
         ));
     }
     // Wrong passwords count like the core's own in-session password checks
