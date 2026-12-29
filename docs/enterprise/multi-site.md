@@ -21,8 +21,12 @@ working on its own when the link is down. Licence: Integrator or Enterprise
   name), unit, range and warning/critical limits from the site. Hub alarms then
   work on those tags like on local ones. Run it again after a site gains tags;
   existing hub tags are left alone.
+* A hub tag has the data quality its site gives the value. A tag the site has no
+  reading for (never read, device offline) has no value on the hub either: no
+  history, no alarm. Up to v0.78.0 it was stored as 0 with quality `good`.
 * When a site's link drops, its hub tags turn `offline` with quality
-  `bad_comm_failure` at once; the hub retries with back-off (1 s doubling to
+  `bad_comm_failure` at once, or within a minute when the network is cut and the
+  site just goes silent; the hub retries with back-off (1 s doubling to
   60 s) and resumes on its own.
 * What is **not** aggregated: the sites' own alarms, alarm acknowledgements,
   screens, users and configuration. The hub never writes to a site.
