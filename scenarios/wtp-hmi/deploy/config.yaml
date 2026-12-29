@@ -1,5 +1,5 @@
 # demo.voltrus.id: the WTP showcase on the shared voltrus VPS, behind the Cloudflare tunnel.
-# Listens on localhost only; plant-sim.py is the PLC on 127.0.0.1:5030.
+# Listens on localhost only; the plant simulator (voltrus-plant-sim) is the PLC on 127.0.0.1:5030.
 
 server_host: "127.0.0.1"
 server_port: 3310
