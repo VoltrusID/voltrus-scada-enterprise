@@ -24,6 +24,9 @@ working on its own when the link is down. Licence: Integrator or Enterprise
 * A hub tag has the data quality its site gives the value. A tag the site has no
   reading for (never read, device offline) has no value on the hub either: no
   history, no alarm. Up to v0.78.0 it was stored as 0 with quality `good`.
+* A site older than v0.78.0 does not tell the hub when the last of its devices
+  that still answered goes off: the hub keeps showing the last values as good
+  until a device of that site answers again. Update the hub first, then such sites.
 * When a site's link drops, its hub tags turn `offline` with quality
   `bad_comm_failure` at once, or within a minute when the network is cut and the
   site just goes silent; the hub retries with back-off (1 s doubling to
