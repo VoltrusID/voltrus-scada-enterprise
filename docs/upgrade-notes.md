@@ -3,6 +3,31 @@
 Changes in behaviour of the Enterprise add-on that can need action when
 upgrading. Core changes are in `core/docs/upgrade-notes.md`. Newest first.
 
+## v0.78.2
+
+Core v0.75.2 (from v0.75.1) and a fix for shared demo accounts in the
+electronic signatures. The Core items are in
+[Core's upgrade notes](https://github.com/VoltrusID/voltrus-scada/blob/v0.75.2/docs/upgrade-notes.md)
+under v0.75.2; that page uses Core's version numbers. What to know:
+
+* **A shared demo account (`shared_accounts`) can't sign.** Wrong passwords at
+  `POST /api/v1/compliance/signatures` were counted for the account. After 10
+  of them it was locked for 15 minutes and every session of it ended, so one
+  visitor could sign out all the others again and again. The endpoint now
+  refuses a shared account before any password check, and nothing is counted.
+  Personal accounts work as before.
+* **A shared demo account can't pair phones, and phones are limited to 10 per
+  user** (the site keeps its limit of 50), so one account can no longer take
+  every place.
+* **`/metrics` needs an API key or an admin sign-in.** **Action:** a Prometheus
+  scraper that signs in as another user needs an API key.
+* **Viewers and operators no longer see device addresses, the server's host name
+  and network interfaces, or the connection info page.** Admins, the demo role
+  and API keys still do. **Action:** a script that reads them as a viewer needs
+  an API key.
+* **Opening alarms, trends, exports or statistics no longer stops recording**,
+  and the alarm panel counts every open alarm (core #136).
+
 ## v0.78.1
 
 Core v0.75.1 (from v0.75.0) and a fix to the multi-site hub. The Core items are in
