@@ -3,6 +3,52 @@
 Changes in behaviour of the Enterprise add-on that can need action when
 upgrading. Core changes are in `core/docs/upgrade-notes.md`. Newest first.
 
+## v0.78.1
+
+Core v0.75.1 (from v0.75.0) and a fix to the multi-site hub. The Core items are in
+[Core's upgrade notes](https://github.com/VoltrusID/voltrus-scada/blob/v0.75.1/docs/upgrade-notes.md)
+under v0.75.1; that page uses Core's version numbers. Coming from v0.77.3 or
+older, read v0.78.0 below too. What to know:
+
+* **Multi-site hub: a site's tag without a reading was stored as 0.** A tag
+  never read, or whose device was offline, showed 0 with good quality on the
+  hub: in its history, trends, CSV files and reports. It could raise low-limit
+  alarms and clear high ones. It now has no value, and history has a gap.
+  **Action:** update the hub before its sites, because an older hub still stores
+  these zeros. Zeros already stored look like measured ones, so they are left as
+  they are: do not trust a 0 in a hub's history from a time when the site's
+  device was off. The sites' own history is correct.
+* **The hub keeps the quality a site sends**, notices within a minute that a site
+  went silent (a cut network), and no longer drops the tags that did not change.
+  **Action:** update sites older than v0.78.0 too. They do not tell the hub when
+  the last of their devices that still answered goes off, so the hub keeps
+  showing its last value as good.
+* **An unread tag has the quality `bad_no_value`.** It had `bad_comm_failure`,
+  which now always means that the device cannot be reached. The tag's status
+  stays `offline`. **Action:** a script or page that looks for unread tags by
+  `bad_comm_failure` must accept both.
+* **Sites with driver isolation get offline events and communication alarms
+  that were missing.** With `driver_isolation.protocols` set (off by default), a
+  device that stopped answering stayed online with its last values. It now goes
+  offline as it does without isolation. **Action:** check who is notified of
+  these alarms.
+* **A device that is off when the server starts is shown as offline at once**,
+  in the native console and the web client. Before, the console said "0 offline"
+  and the web client showed the last stored values as current for up to 30
+  seconds. Such devices are also listed as offline in `/api/v1/live` (with
+  `timestamp` 0), `/api/v1/health` and `voltrus_device_up`.
+* **The Windows Setup no longer stops at "VCRUNTIME140.dll was not found"** on a
+  PC where the Setup of v0.77.3 or older failed. It does not run the program it
+  replaces any more, so an unattended install goes through and the old
+  `voltrus.exe` need not be deleted first.
+* **Unattended upgrades: close the console first and check Setup's exit code.**
+  When Setup is started silently from another Windows session (SSH, a remote
+  management tool) while someone has the console open, it cannot close it. It
+  then ends with exit code 5, puts the old version back and starts the service
+  again. This is not new in this version.
+* **Quick Start leaves gauges room above the scanned value.** Existing gauges
+  keep their range: change it in the Data Manager where it is too small.
+
 ## v0.78.0
 
 Core v0.75.0 (from v0.74.3). The add-on itself has no change. Every item is in
@@ -33,11 +79,9 @@ needs action:
 * **The Windows installer works on a clean PC.** The programs needed Microsoft's
   Visual C++ runtime, which Windows does not include, and Setup ended with "this
   computer could not be set up as a station". **Action** if that happened: run
-  the new Setup. It asks the old program once whether its service runs, so the
-  message "VCRUNTIME140.dll was not found" can appear one more time: choose OK
-  and Setup goes on. An unattended install would wait at that message: delete
-  `C:\Program Files\Voltrus SCADA\voltrus.exe` before it. The Windows zip never
-  had this problem.
+  the Setup of v0.78.1 or newer. (The v0.78.0 Setup could show the message
+  "VCRUNTIME140.dll was not found" one more time and wait for a click.) The
+  Windows zip never had this problem.
 
 ## v0.77.3
 
