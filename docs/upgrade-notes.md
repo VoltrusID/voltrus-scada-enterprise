@@ -20,6 +20,9 @@ older, read v0.78.0 below too. What to know:
   device was off. The sites' own history is correct.
 * **The hub keeps the quality a site sends**, notices within a minute that a site
   went silent (a cut network), and no longer drops the tags that did not change.
+  **Action:** update sites older than v0.78.0 too. They do not tell the hub when
+  the last of their devices that still answered goes off, so the hub keeps
+  showing its last value as good.
 * **An unread tag has the quality `bad_no_value`.** It had `bad_comm_failure`,
   which now always means that the device cannot be reached. The tag's status
   stays `offline`. **Action:** a script or page that looks for unread tags by
