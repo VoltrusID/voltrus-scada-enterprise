@@ -4,6 +4,10 @@
 #   scenarios/wtp-hmi/deploy/deploy-demo.sh            build + deploy
 #   scenarios/wtp-hmi/deploy/deploy-demo.sh --no-build deploy the last build
 #
+# The plant simulator is the static voltrus-plant-sim binary from the core repo's plant-sim-v$PLANT_SIM_VERSION
+# GitHub release (checksum verified); it also holds the tag tables seed.py reads (`voltrus-plant-sim tags`).
+# The previous binary stays on the VPS as voltrus-plant-sim.prev.
+#
 # Installs to /opt/voltrus-scada as user voltrus-scada: the server on 127.0.0.1:3310 and the
 # plant simulator on 127.0.0.1:5030. Public access is the host's Cloudflare tunnel
 # (/etc/cloudflared/config.yml ingress demo.voltrus.id -> http://127.0.0.1:3310), set up once.
@@ -17,6 +21,8 @@ DEPLOY="$REPO/scenarios/wtp-hmi/deploy"
 SIM="$REPO/core/scenarios/wtp-hmi"
 TARGET="x86_64-unknown-linux-musl"
 BIN="${CARGO_TARGET_DIR:-$REPO/enterprise/target}/$TARGET/release/voltrus"
+PLANT_SIM_VERSION="${PLANT_SIM_VERSION:-0.2.0}"
+PLANT_SIM_ASSET=voltrus-plant-sim-x86_64-linux-musl
 
 if [ "${1:-}" != "--no-build" ]; then
   (cd "$REPO/core/client" && npm ci && VOLTRUS_ENTERPRISE_CLIENT="$REPO/enterprise/client/src/index.ts" npm run build)
@@ -26,8 +32,12 @@ fi
 
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
-cp "$BIN" "$SIM/plant-sim.py" "$SIM/seed.py" "$SIM/line.py" "$SIM/verticals.py" "$DEPLOY/config.yaml" \
-   "$DEPLOY/voltrus-scada.service" "$DEPLOY/voltrus-scada-plant.service" "$STAGE/"
+u="https://github.com/VoltrusID/voltrus-scada/releases/download/plant-sim-v$PLANT_SIM_VERSION/$PLANT_SIM_ASSET"
+(cd "$STAGE" && curl -fsSLO "$u" && curl -fsSLO "$u.sha256" && shasum -a 256 -c "$PLANT_SIM_ASSET.sha256" >/dev/null \
+   && mv "$PLANT_SIM_ASSET" voltrus-plant-sim && rm "$PLANT_SIM_ASSET.sha256")
+cp "$BIN" "$SIM/seed.py" "$DEPLOY/config.yaml" "$DEPLOY/voltrus-scada.service" "$DEPLOY/voltrus-scada-plant.service" "$STAGE/"
+# Core pins before plant-sim 0.2.0 still have a seed.py that imports the Python tag tables.
+for f in line.py verticals.py; do [ -f "$SIM/$f" ] && cp "$SIM/$f" "$STAGE/"; done
 tar -czf "$STAGE.tgz" -C "$STAGE" .
 scp -q "$STAGE.tgz" "$HOST:/tmp/voltrus-scada.tgz"
 rm -f "$STAGE.tgz"
@@ -40,7 +50,13 @@ sudo mkdir -p "$D/data"
 rm -rf /tmp/voltrus-scada && mkdir /tmp/voltrus-scada && tar -xzf /tmp/voltrus-scada.tgz -C /tmp/voltrus-scada
 cd /tmp/voltrus-scada
 sudo install -m 755 voltrus "$D/voltrus.new"
-sudo install -m 644 plant-sim.py seed.py line.py verticals.py "$D/"
+if [ -f "$D/voltrus-plant-sim" ] && ! cmp -s voltrus-plant-sim "$D/voltrus-plant-sim"; then
+  sudo cp -p "$D/voltrus-plant-sim" "$D/voltrus-plant-sim.prev"
+fi
+sudo install -m 755 voltrus-plant-sim "$D/voltrus-plant-sim.new"
+sudo mv "$D/voltrus-plant-sim.new" "$D/voltrus-plant-sim"
+sudo install -m 644 seed.py "$D/"
+for f in line.py verticals.py; do [ -f "$f" ] && sudo install -m 644 "$f" "$D/"; done
 [ -f "$D/config.yaml" ] || sudo install -m 640 config.yaml "$D/config.yaml"
 sudo install -m 644 voltrus-scada.service voltrus-scada-plant.service /etc/systemd/system/
 sudo chown -R voltrus-scada:voltrus-scada "$D"
