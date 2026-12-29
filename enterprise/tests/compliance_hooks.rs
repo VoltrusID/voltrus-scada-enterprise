@@ -20,6 +20,8 @@ struct Node {
     dir: PathBuf,
     http: u16,
     child: Option<Child>,
+    /// More config file lines.
+    extra_yaml: String,
 }
 
 impl Node {
@@ -33,9 +35,10 @@ impl Node {
 
     fn start(&mut self) {
         let yaml = format!(
-            "server_port: {}\nserver_host: \"127.0.0.1\"\ndb_path: \"{}\"\npersist_interval_secs: 1\ncookie_secure: false\nauth_secret: \"{AUTH_SECRET}\"\n",
+            "server_port: {}\nserver_host: \"127.0.0.1\"\ndb_path: \"{}\"\npersist_interval_secs: 1\ncookie_secure: false\nauth_secret: \"{AUTH_SECRET}\"\n{}",
             self.http,
-            self.db().display()
+            self.db().display(),
+            self.extra_yaml
         );
         std::fs::write(self.dir.join("config.yaml"), yaml).unwrap();
         let log = std::fs::File::create(self.dir.join("node.log")).unwrap();
@@ -180,6 +183,10 @@ fn exec(db: &Path, sql: &str) {
 }
 
 async fn start_node() -> (tempfile::TempDir, Node, Vec<i64>) {
+    start_node_with("").await
+}
+
+async fn start_node_with(extra_yaml: &str) -> (tempfile::TempDir, Node, Vec<i64>) {
     let tmp = tempfile::tempdir().unwrap();
     let http = StdListener::bind("127.0.0.1:0")
         .unwrap()
@@ -190,6 +197,7 @@ async fn start_node() -> (tempfile::TempDir, Node, Vec<i64>) {
         dir: tmp.path().to_path_buf(),
         http,
         child: None,
+        extra_yaml: extra_yaml.to_string(),
     };
     let alarms = {
         let storage = voltrus::storage::Storage::new(node.db().to_str().unwrap()).unwrap();
@@ -639,6 +647,68 @@ async fn part_11_policy_is_enforced_through_the_core_hooks() {
             &format!("/api/v1/alarms/{}/acknowledge", alarms[2]),
             json!({}),
         )
+        .await;
+    assert_eq!(s, 200, "{body}");
+}
+
+/// Public demo audit, gap A: wrong passwords at an electronic signature by a
+/// shared demo account (`shared_accounts`) must never lock it or end the other
+/// visitors' sessions. A shared account cannot sign at all.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shared_demo_account_cannot_sign_or_be_locked_by_wrong_passwords() {
+    const GUEST_PASSWORD: &str = "Voltrus-Demo-01";
+    let (_tmp, node, _) = start_node_with("shared_accounts: [guest]\n").await;
+    let admin = login(&node, "admin", ADMIN_PASSWORD).await;
+    let (s, body) = admin
+        .post(
+            &node,
+            "/api/v1/users",
+            json!({"username": "guest", "password": GUEST_PASSWORD, "role": "viewer"}),
+        )
+        .await;
+    assert!(s == 200 || s == 201, "{s} {body}");
+
+    let visitor = login(&node, "guest", GUEST_PASSWORD).await;
+    let other_visitor = login(&node, "guest", GUEST_PASSWORD).await;
+    let sign = |password: &str| {
+        json!({
+            "resource_type": "batch",
+            "resource_id": "42",
+            "reason": "Reviewed",
+            "meaning": "Reviewed",
+            "password": password,
+        })
+    };
+    for attempt in 0..25 {
+        let (s, body) = visitor
+            .post(&node, "/api/v1/compliance/sign", sign("wrong"))
+            .await;
+        assert_eq!(s, 403, "attempt {attempt}: {body}");
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap()
+                .contains("shared demo account"),
+            "{body}"
+        );
+    }
+    let (s, body) = visitor
+        .post(&node, "/api/v1/compliance/sign", sign(GUEST_PASSWORD))
+        .await;
+    assert_eq!(s, 403, "{body}");
+
+    // Every visitor is still signed in and can refresh the session.
+    for session in [&visitor, &other_visitor] {
+        let (s, body) = session.get(&node, "/api/v1/auth/me").await;
+        assert_eq!(s, 200, "{body}");
+        let (s, body) = session.refresh(&node).await;
+        assert_eq!(s, 200, "{body}");
+    }
+    // A new visitor still signs in.
+    login(&node, "guest", GUEST_PASSWORD).await;
+    // And an admin still signs.
+    let (s, body) = admin
+        .post(&node, "/api/v1/compliance/sign", sign(ADMIN_PASSWORD))
         .await;
     assert_eq!(s, 200, "{body}");
 }
