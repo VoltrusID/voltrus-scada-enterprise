@@ -5,11 +5,21 @@ upgrading. Core changes are in `core/docs/upgrade-notes.md`. Newest first.
 
 ## v0.78.1
 
-Core v0.75.1 (from v0.75.0). The add-on itself has no change. Every item is in
+Core v0.75.1 (from v0.75.0) and a fix to the multi-site hub. The Core items are in
 [Core's upgrade notes](https://github.com/VoltrusID/voltrus-scada/blob/v0.75.1/docs/upgrade-notes.md)
 under v0.75.1; that page uses Core's version numbers. Coming from v0.77.3 or
 older, read v0.78.0 below too. What to know:
 
+* **Multi-site hub: a site's tag without a reading was stored as 0.** A tag
+  never read, or whose device was offline, showed 0 with good quality on the
+  hub: in its history, trends, CSV files and reports. It could raise low-limit
+  alarms and clear high ones. It now has no value, and history has a gap.
+  **Action:** update the hub before its sites, because an older hub still stores
+  these zeros. Zeros already stored look like measured ones, so they are left as
+  they are: do not trust a 0 in a hub's history from a time when the site's
+  device was off. The sites' own history is correct.
+* **The hub keeps the quality a site sends**, notices within a minute that a site
+  went silent (a cut network), and no longer drops the tags that did not change.
 * **An unread tag has the quality `bad_no_value`.** It had `bad_comm_failure`,
   which now always means that the device cannot be reached. The tag's status
   stays `offline`. **Action:** a script or page that looks for unread tags by
