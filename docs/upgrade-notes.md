@@ -3,6 +3,13 @@
 Changes in behaviour of the Enterprise add-on that can need action when
 upgrading. Core changes are in `core/docs/upgrade-notes.md`. Newest first.
 
+## v0.79.1
+
+Core v0.76.1 (from v0.76.0). No action needed. `explain_stop` stays on the
+line or area of the machine you ask about, reads other machines' stop codes
+only from their own tags, and keeps its answers smaller. The demo config
+allows 30 public MCP calls per minute per address.
+
 ## v0.79.0
 
 Core v0.76.0 (from v0.75.3). No action needed: everything new is off until

@@ -158,7 +158,7 @@ devices:
 mcp:
   public:
     enabled: true
-    calls_per_minute: 20
+    calls_per_minute: 30
     max_concurrent: 3
     max_response_bytes: 98304
     max_history_hours: 24
