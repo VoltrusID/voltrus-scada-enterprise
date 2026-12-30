@@ -152,3 +152,22 @@ devices:
       - name: "clarifier_rake_run"
         address: 90
         type: "float32"
+
+# Public read-only MCP endpoint (core v0.76.0+): https://demo.voltrus.id/mcp with no sign-up.
+# Anonymous callers are a viewer with the read tools only; limits per client IP. See core docs/mcp.md.
+mcp:
+  public:
+    enabled: true
+    calls_per_minute: 20
+    max_concurrent: 3
+    max_response_bytes: 98304
+    max_history_hours: 24
+    max_history_keys: 8
+    max_list_rows: 100
+  instructions: |
+    This is the Voltrus public demo: a simulated plant (not a real site) whose values change live. Times are UTC; the plant runs on Western Indonesia Time (UTC+7).
+    Areas are the screens (list_screens): Plant Overview and Filtration = a water treatment plant (raw water intake pumps P-101A/B, coagulation, clarifier, filters F-301 to F-303 with backwash, chlorination, clearwell T-401, high-lift pumps P-301A/B); High-Lift & Power; Solar PV (1 MWp rooftop, 8 inverters); Genset (mains, ATS and gensets); Energy Meters (main distribution panel MDP-01 and a data hall); Pump VSD (booster station with variable speed drives); Packaging Line (line 2, PET bottles).
+    Line 2 machines, in flow order: M1 Filler (Siemens S7-1500), M2 Capper (Omron NJ, EtherNet/IP), M3 Labeller (Mitsubishi iQ-R, Modbus), M4 Case packer (Siemens S7-1200, with a G120 drive on the conveyor). Buffers sit between them.
+    Line 2 stop codes (tags "... Stop Code"): 0 = running, 10 = starved (no bottles from the machine before it), 20 = blocked (outfeed buffer full because the next machine stopped), 31 = jam, 32 = out of material (caps, labels). Jams and material outs are the root causes; starved and blocked follow from another machine's stop. explain_stop shows which machine stopped first.
+    Each line 2 machine has Running, Fault, Stop Code, Speed, Good/Reject Count, OEE, Availability, Performance, Quality and Downtime This Shift tags; the filler also carries Line 2 OEE, output, plan, rate and downtime by cause (jams, material out, starved or blocked, other; minutes this shift).
+    Intake pump P-101B trips about every five minutes (tag "Intake Pump P-101B Trip"); P-101A then carries the flow.
