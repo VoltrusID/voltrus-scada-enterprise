@@ -3,6 +3,17 @@
 Changes in behaviour of the Enterprise add-on that can need action when
 upgrading. Core changes are in `core/docs/upgrade-notes.md`. Newest first.
 
+## v0.79.0
+
+Core v0.76.0 (from v0.75.3). No action needed: everything new is off until
+configured. New in Core: `mcp.public`, anonymous read-only MCP access for a
+public demo (read tools only, limits per client address, answer size cap);
+`mcp.instructions`, plant notes for AI clients; and the read tool
+`explain_stop` ("why did the filler stop?"). See
+[Core's MCP page](https://github.com/VoltrusID/voltrus-scada/blob/v0.76.0/docs/mcp.md#public-read-only-endpoint).
+The demo deployment config (`scenarios/wtp-hmi/deploy/config.yaml`) turns the
+public endpoint on.
+
 ## v0.78.3
 
 Core v0.75.3 (from v0.75.2). No action needed. The command-line database
