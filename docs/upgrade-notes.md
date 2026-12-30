@@ -3,6 +3,21 @@
 Changes in behaviour of the Enterprise add-on that can need action when
 upgrading. Core changes are in `core/docs/upgrade-notes.md`. Newest first.
 
+## v0.82.0
+
+Core v0.79.0 (from v0.78.0). No action needed. New in core: MCP answers fit
+the size limit instead of being refused.
+
+- MCP `read_history` sizes its answer to the caller's byte limit (400 KB, or
+  `mcp.public.max_response_bytes` on the public endpoint). Too many points
+  for that limit: it reads the series again with fewer points per tag, and the
+  answer says `"downsampled": true`, `bucket_ms` and a `note` on how to see
+  more detail. It refuses only when even 24 points per tag do not fit. On the
+  public demo, 2 tags over 24 h with `agg: sampling` had been refused.
+- On the public endpoint a list answer that is too long (live values, tags,
+  alarms) keeps as many entries as fit and adds `cut_to_fit` (`field`,
+  `shown`, `total`, a note that more are available) instead of being refused.
+
 ## v0.81.0
 
 Core v0.78.0 (from v0.77.0). No action needed; a server without a
