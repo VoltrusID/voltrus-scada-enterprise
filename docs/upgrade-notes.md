@@ -3,6 +3,24 @@
 Changes in behaviour of the Enterprise add-on that can need action when
 upgrading. Core changes are in `core/docs/upgrade-notes.md`. Newest first.
 
+## v0.81.0
+
+Core v0.78.0 (from v0.77.0). No action needed; a server without a
+`history:` block gets the defaults. New in core:
+
+- History answers (Trends, CSV export, MCP `read_history`) hold at most
+  `history.max_points` points (default 200 000) across all their tags, each
+  tag thinned evenly to its share; the answer says `points_per_tag`. A trend
+  of every tag of a large project over a day at full detail had taken the
+  public demo from 66 MB to 316 MB.
+- At most `history.max_concurrent` (default 4) history queries build at once.
+- `history.roles.<role>` adds `max_tags`, `max_window_hours`, `max_points`,
+  `max_concurrent` for a role; a refused query gets a message the Trends page
+  shows. The public demo (scenarios/wtp-hmi/deploy/config.yaml) limits the
+  `viewer` role. See `core/docs/historian.md#query-limits`.
+- The web client asks for about as many points as the chart is wide, and 180
+  per tag for the live sparklines it loads at sign-in.
+
 ## v0.80.0
 
 Core v0.77.0 (from v0.76.2). No action needed: every existing command and
