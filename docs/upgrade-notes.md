@@ -3,6 +3,25 @@
 Changes in behaviour of the Enterprise add-on that can need action when
 upgrading. Core changes are in `core/docs/upgrade-notes.md`. Newest first.
 
+## v0.80.0
+
+Core v0.77.0 (from v0.76.2). No action needed: every existing command and
+option works as before. New in core:
+
+- A command-line client for running servers: `voltrus login`, `status`,
+  `tags list|get|read|watch|write`, `alarms ...`, `events`, `audit`, `history`
+  (CSV/JSON, aggregates), `devices`, `users`, `screens`,
+  `project pull|diff|apply` (infrastructure as code; `diff` exits 3 when the
+  server differs), `api` and `completions`. Reference: `core/docs/cli.md`.
+  The Enterprise commands (`--license-status`, `--ha-witness`,
+  `import intouch-screens`, ...) are unchanged and still listed by
+  `voltrus --help`.
+- `voltrus discover --protocol` adds S7, EtherNet/IP, OPC UA, DNP3 and BACnet.
+- `voltrus --version` prints the Enterprise version.
+- `voltrus backup` copies the database 4 MB per step (it crawled at about
+  80 KB/s), and `project diff` right after an apply no longer reports changes
+  that are not there.
+
 ## v0.79.2
 
 Core v0.76.2 (from v0.76.1). No action needed. The Linux binaries no longer
