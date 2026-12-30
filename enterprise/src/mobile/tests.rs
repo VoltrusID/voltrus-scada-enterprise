@@ -100,6 +100,7 @@ fn site_router(storage: Storage, license: Arc<RwLock<LicenseStatus>>) -> axum::R
         global_rate_limiter: voltrus::security::GlobalRateLimiter::new(),
         audit_logger: voltrus::security::AuditLogger::new().0,
         mcp_guard: Default::default(),
+        history_guard: Default::default(),
         intrusion_detector: voltrus::security::IntrusionDetector::new(),
         license_status: license,
         ext: Arc::new(voltrus::edition::Community),

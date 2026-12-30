@@ -155,6 +155,20 @@ devices:
 
 # Public read-only MCP endpoint (core v0.76.0+): https://demo.voltrus.id/mcp with no sign-up.
 # Anonymous callers are a viewer with the read tools only; limits per client IP. See core docs/mcp.md.
+# History query limits (core docs/historian.md#query-limits). Guests sign in as
+# `viewer`; the anonymous public MCP caller is a viewer too. The project has 365
+# tags and the default screen shows all of them, so max_tags stays above that:
+# the point budget is what bounds memory (60000 points = about 1.5 MB of JSON).
+history:
+  max_points: 200000
+  max_concurrent: 3
+  roles:
+    viewer:
+      max_tags: 400
+      max_window_hours: 24
+      max_points: 60000
+      max_concurrent: 2
+
 mcp:
   public:
     enabled: true
