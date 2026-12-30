@@ -36,6 +36,17 @@ releases. Archive names are unchanged. `--dry-run` builds and packages, then pri
 plan without running any remote command; `--skip-upload` (`--build-only` in
 `release.sh`) builds only. `BUILD_DIR` moves the output.
 
+The Linux archives are static musl binaries cross-built with `cargo zigbuild`, and
+they need **zig 0.15.x** (CI pins 0.15.2; `release.sh` and `deploy-demo.sh` refuse
+any other version). zig links its own libc into musl targets. From 0.16 its
+`malloc` is Zig's `SmpAllocator`, which keeps every freed block on a free list
+and never returns memory to the system, so a long-running server only grows. On
+the public demo, v0.78.3 to v0.79.1 (built with zig 0.17) went from 30 MB to 140 MB
+of anonymous memory in a day; the same source built with 0.15.2 (musl's
+`mallocng`) stays at about 22 MB. The binaries are musl, not glibc, so
+`MALLOC_ARENA_MAX` and other glibc malloc settings have no effect on them. Before
+moving to a newer zig, measure a day of RSS on the demo.
+
 ### Publishing a release
 
 1. Bump `version` in `enterprise/Cargo.toml` (and `enterprise/Cargo.lock`), merge to

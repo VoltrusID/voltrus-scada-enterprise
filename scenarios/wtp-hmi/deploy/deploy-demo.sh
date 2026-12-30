@@ -3,6 +3,12 @@
 #
 #   scenarios/wtp-hmi/deploy/deploy-demo.sh            build + deploy
 #   scenarios/wtp-hmi/deploy/deploy-demo.sh --no-build deploy the last build
+#   scenarios/wtp-hmi/deploy/deploy-demo.sh --release v0.79.2
+#                                          deploy that GitHub release's linux-x86_64 binary
+#                                          (what dl serves), not a local build
+#
+# Local builds need zig 0.15.x: newer zig links a malloc into musl binaries that never
+# returns memory (see docs/official-build.md).
 #
 # The plant simulator is the static voltrus-plant-sim binary from the core repo's plant-sim-v$PLANT_SIM_VERSION
 # GitHub release (checksum verified); it also holds the tag tables seed.py reads (`voltrus-plant-sim tags`).
@@ -24,21 +30,32 @@ BIN="${CARGO_TARGET_DIR:-$REPO/enterprise/target}/$TARGET/release/voltrus"
 PLANT_SIM_VERSION="${PLANT_SIM_VERSION:-0.2.0}"
 PLANT_SIM_ASSET=voltrus-plant-sim-x86_64-linux-musl
 
-if [ "${1:-}" != "--no-build" ]; then
+STAGE="$(mktemp -d)"
+trap 'rm -rf "$STAGE"' EXIT
+
+if [ "${1:-}" = "--release" ]; then
+  tag="${2:?usage: deploy-demo.sh --release vX.Y.Z}"
+  archive="voltrus-$tag-linux-x86_64.tar.gz"
+  mkdir "$STAGE/release"
+  gh release download "$tag" -R VoltrusID/voltrus-scada-enterprise --pattern "$archive" --pattern SHA256SUMS --dir "$STAGE/release"
+  (cd "$STAGE/release" && grep " $archive\$" SHA256SUMS | shasum -a 256 -c - >/dev/null && tar -xzf "$archive")
+  BIN="$STAGE/release/voltrus"
+elif [ "${1:-}" != "--no-build" ]; then
+  case "$(zig version)" in
+    0.15.*) ;;
+    *) echo "zig $(zig version): build the demo with zig 0.15.x (newer zig's musl malloc never frees memory)"; exit 1 ;;
+  esac
   (cd "$REPO/core/client" && npm ci && VOLTRUS_ENTERPRISE_CLIENT="$REPO/enterprise/client/src/index.ts" npm run build)
   (cd "$REPO/enterprise" && ulimit -n 65536 && cargo zigbuild --release --locked --target "$TARGET" --bin voltrus)
 fi
 [ -x "$BIN" ] || { echo "missing $BIN (build first)"; exit 1; }
-
-STAGE="$(mktemp -d)"
-trap 'rm -rf "$STAGE"' EXIT
 u="https://github.com/VoltrusID/voltrus-scada/releases/download/plant-sim-v$PLANT_SIM_VERSION/$PLANT_SIM_ASSET"
 (cd "$STAGE" && curl -fsSLO "$u" && curl -fsSLO "$u.sha256" && shasum -a 256 -c "$PLANT_SIM_ASSET.sha256" >/dev/null \
    && mv "$PLANT_SIM_ASSET" voltrus-plant-sim && rm "$PLANT_SIM_ASSET.sha256")
 cp "$BIN" "$SIM/seed.py" "$DEPLOY/config.yaml" "$DEPLOY/voltrus-scada.service" "$DEPLOY/voltrus-scada-plant.service" "$STAGE/"
 # Core pins before plant-sim 0.2.0 still have a seed.py that imports the Python tag tables.
 for f in line.py verticals.py; do [ -f "$SIM/$f" ] && cp "$SIM/$f" "$STAGE/"; done
-tar -czf "$STAGE.tgz" -C "$STAGE" .
+tar -czf "$STAGE.tgz" -C "$STAGE" --exclude ./release --exclude "./release/*" .
 scp -q "$STAGE.tgz" "$HOST:/tmp/voltrus-scada.tgz"
 rm -f "$STAGE.tgz"
 

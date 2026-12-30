@@ -3,6 +3,17 @@
 Changes in behaviour of the Enterprise add-on that can need action when
 upgrading. Core changes are in `core/docs/upgrade-notes.md`. Newest first.
 
+## v0.79.2
+
+Core v0.76.2 (from v0.76.1). No action needed. The Linux binaries no longer
+keep growing in memory. v0.78.3 to v0.79.1 were built with a newer zig whose
+musl malloc never gives freed memory back: the public demo went from 30 MB
+after a start to 140 MB after a day. v0.79.2 is built with zig 0.15.2 again
+and stays at about 22 MB. Remove any `MALLOC_ARENA_MAX` you set for Voltrus:
+the binaries are musl, so it never had an effect. Core also answers
+`GET /api/v1/history` with less memory (same JSON). `deploy-demo.sh --release
+vX.Y.Z` deploys a GitHub release's binary to the demo instead of a local build.
+
 ## v0.79.1
 
 Core v0.76.1 (from v0.76.0). No action needed. `explain_stop` stays on the

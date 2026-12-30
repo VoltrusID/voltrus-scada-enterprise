@@ -140,6 +140,16 @@ if [ "$BUILD" = true ]; then
   command -v node >/dev/null 2>&1 || error "node not found"
   command -v npm >/dev/null 2>&1 || error "npm not found"
   [ "$HOST_BUILD" = true ] || command -v zig >/dev/null 2>&1 || error "zig not found. Install: brew install zig"
+  # Zig links its own libc into the musl builds. From 0.16 that libc's malloc never
+  # returns freed memory, so a server built with it only grows (the demo: 30 MB to
+  # 140 MB in a day). Only 0.15.x builds official Linux binaries.
+  if [ "$HOST_BUILD" != true ]; then
+    ZIG_VERSION="$(zig version)"
+    case "$ZIG_VERSION" in
+      0.15.*) ;;
+      *) error "zig $ZIG_VERSION: official builds need zig 0.15.x (newer zig's musl malloc never frees memory; see docs/official-build.md)" ;;
+    esac
+  fi
   command -v cargo >/dev/null 2>&1 || error "cargo not found"
   [ "$HOST_BUILD" = true ] || command cargo zigbuild --help >/dev/null 2>&1 || error "cargo-zigbuild not found. Install: cargo install cargo-zigbuild"
   [ -f core/Cargo.toml ] || git submodule update --init core
