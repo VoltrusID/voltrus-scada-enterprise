@@ -349,28 +349,29 @@ localCanvasLayouts, showShortcutsPanel
 
 ### CSS Variables (in `index.css`)
 ```css
-:root {
-  --bg: #09090b;
-  --card: #111113;
-  --border: #27272a;
-  --border-light: #3f3f46;
-  --text: #e4e4e7;
-  --text-dim: #a1a1aa;
-  --text-muted: #71717a;
-  --warn: #f59e0b;
-  --crit: #ef4444;
-  --ok: #22c55e;
-  --cyan: #22c55e;
+:root, [data-theme="dark"] {      /* [data-theme="light"] has its own set */
+  --bg: #19191c;
+  --card: #232327;
+  --border: #34343a;
+  --border-light: #4c4c54;
+  --text: #f5f5f6;
+  --text-dim: #bdbdc4;
+  --text-muted: #9d9da5;
+  --warn: #ffb340;
+  --crit: #ff6b6b;
+  --ok: #00e575;
+  --cyan: #00e575;                /* the accent */
+  --on-accent: #03140b;           /* text on an accent or status fill */
   --fg: var(--text);
-  --green: #22c55e;
+  --green: #00e575;
   --muted: var(--text-muted);
 }
 ```
 
 ### Global Styles
-- Font: Inter (body), JetBrains Mono (monospace inputs, values)
-- No CSS framework — all inline styles or CSS-in-JS objects
-- Dark theme only
+- Font: Plus Jakarta Sans (UI, figures), JetBrains Mono (addresses, raw data), both self-hosted
+- No CSS framework: inline styles, plus `shell.css` for the header, alarms page and plant widgets
+- Dark (default) and light theme
 - `box-sizing: border-box` everywhere
 - Inputs/selects: dark background, subtle border, no outline
 

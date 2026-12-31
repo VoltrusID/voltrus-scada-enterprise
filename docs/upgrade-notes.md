@@ -3,6 +3,27 @@
 Changes in behaviour of the Enterprise add-on that can need action when
 upgrading. Core changes are in `core/docs/upgrade-notes.md`. Newest first.
 
+## v0.83.0
+
+Core v0.80.0 (from v0.79.0). The web client has a new look, that of
+voltrus.id. No server, database or configuration change; screens, layouts and
+saved settings are kept. What operators will notice is listed in
+`core/docs/upgrade-notes.md` (v0.80.0): pages in the top bar and screens in
+the second, alarms on a page of their own, repeats of an alarm in one row,
+on/off tags shown as a state, redrawn gauges and widgets.
+
+**Sites with their own colours or font: look at both themes after upgrading.**
+
+- Your colours and font are kept. Colours you left empty now take the new
+  Voltrus ones: dark `#19191c` background, `#232327` surface, `#f5f5f6` text,
+  `#00e575` accent; light `#f4f4f5`, `#ffffff`, `#121214`, `#00733e`.
+- Contrast is checked against these when you next save. A theme that sets only
+  some of the colours and was just readable on the old ones can be refused
+  then, with the colours and the ratio in the message. Until you save, it is
+  applied as it is.
+- The default font is Plus Jakarta Sans, served by Voltrus itself. A font you
+  picked or uploaded stays.
+
 ## v0.82.0
 
 Core v0.79.0 (from v0.78.0). No action needed. New in core: MCP answers fit

@@ -16,7 +16,7 @@ pub const ACCENT_CONTRAST: f64 = 3.0;
 /// Fonts a theme may use: system font stacks, nothing loaded from the network.
 /// `custom` is the uploaded file (see `handlers::put_font`).
 pub const FONTS: &[(&str, &str)] = &[
-    ("system", "Voltrus default (system UI)"),
+    ("system", "Voltrus default (Plus Jakarta Sans)"),
     ("sans", "Helvetica / Arial"),
     ("humanist", "Segoe UI / Noto Sans"),
     ("rounded", "Rounded"),
@@ -48,9 +48,9 @@ pub struct Theme {
 /// `--cyan`), which apply where a theme is empty.
 fn default_colours(dark: bool) -> [&'static str; 4] {
     if dark {
-        ["#09090b", "#111113", "#e4e4e7", "#22c55e"]
+        ["#19191c", "#232327", "#f5f5f6", "#00e575"]
     } else {
-        ["#ffffff", "#f9fafb", "#111827", "#16a34a"]
+        ["#f4f4f5", "#ffffff", "#121214", "#00733e"]
     }
 }
 

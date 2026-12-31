@@ -3,7 +3,7 @@ import { useHaStatus } from "../queries/ha";
 import { describeHa, type HaTone } from "./haBannerModel";
 
 const TONE: Record<HaTone, string> = {
-  ok: "#16a34a",
+  ok: "#00733e",
   info: "#475569",
   warn: "#d97706",
   alert: "#dc2626",
