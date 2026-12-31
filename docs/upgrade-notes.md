@@ -3,6 +3,28 @@
 Changes in behaviour of the Enterprise add-on that can need action when
 upgrading. Core changes are in `core/docs/upgrade-notes.md`. Newest first.
 
+## v0.84.0
+
+Core v0.84.0 (from v0.80.0). Nothing has to be changed. Details of each point
+are in `core/docs/upgrade-notes.md`, v0.80.1 to v0.84.0.
+
+- **Two-step sign-in.** A user can turn on a code from an authenticator app for
+  their own Voltrus password. Sign-in through your identity provider or LDAP
+  does not ask for it: set a second step there. Update older native consoles
+  before anyone turns it on.
+- **Built-in HTTPS**, off until `tls:` is in the config. A multi-site hub reads
+  a site over `https://` only when the site's certificate comes from a public
+  authority: with a certificate the server made itself, or one of your own
+  authority, the hub does not connect.
+- **The server keeps its secret** in `auth-secret` beside the database when the
+  config has no `auth_secret`. Hot-standby pairs need the same `auth_secret` in
+  both configs.
+- **The native console** has the look the web client got in v0.83.0.
+- **Live values are painted before the trends beside them**, and Modbus, S7,
+  EtherNet/IP, BACnet and Voltrus PLC devices are read every `interval_ms`,
+  counted from the start of one read to the start of the next. Raise
+  `interval_ms` for a device that cannot keep up.
+
 ## v0.83.0
 
 Core v0.80.0 (from v0.79.0). The web client has a new look, that of

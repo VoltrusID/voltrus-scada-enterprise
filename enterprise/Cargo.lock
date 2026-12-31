@@ -3104,6 +3104,19 @@ dependencies = [
 
 [[package]]
 name = "rcgen"
+version = "0.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75e669e5202259b5314d1ea5397316ad400819437857b90861765f24c4cf80a2"
+dependencies = [
+ "pem 3.0.6",
+ "ring",
+ "rustls-pki-types",
+ "time",
+ "yasna 0.5.2",
+]
+
+[[package]]
+name = "rcgen"
 version = "0.14.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8774e05a7d0de114588e6a28fe7e71694b82614ed569d86d8b389dfbc98b8ad8"
@@ -3113,7 +3126,7 @@ dependencies = [
  "rustls-pki-types",
  "time",
  "x509-parser",
- "yasna",
+ "yasna 0.6.0",
 ]
 
 [[package]]
@@ -4624,7 +4637,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "voltrus"
-version = "0.80.0"
+version = "0.84.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -4651,6 +4664,7 @@ dependencies = [
  "password-hash",
  "prost",
  "rand 0.9.4",
+ "rcgen 0.13.2",
  "regex",
  "reqwest",
  "ring",
@@ -4705,7 +4719,7 @@ dependencies = [
 
 [[package]]
 name = "voltrus-enterprise"
-version = "0.83.0"
+version = "0.84.0"
 dependencies = [
  "anyhow",
  "axum 0.8.9",
@@ -4723,7 +4737,7 @@ dependencies = [
  "lettre",
  "rand 0.9.4",
  "rand_core 0.6.4",
- "rcgen",
+ "rcgen 0.14.10",
  "reqwest",
  "rmp-serde",
  "roxmltree",
@@ -5304,6 +5318,15 @@ dependencies = [
  "arraydeque",
  "encoding_rs",
  "hashlink 0.8.4",
+]
+
+[[package]]
+name = "yasna"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e17bb3549cc1321ae1296b9cdc2698e2b6cb1992adfa19a8c72e5b7a738f44cd"
+dependencies = [
+ "time",
 ]
 
 [[package]]
