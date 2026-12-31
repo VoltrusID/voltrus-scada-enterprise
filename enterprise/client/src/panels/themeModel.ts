@@ -28,13 +28,13 @@ export const ACCENT_CONTRAST = 3
 
 /** The Voltrus colours of core's index.css, which apply where a theme is empty. */
 export const DEFAULTS: Record<Mode, Required<Palette>> = {
-  dark: { background: '#09090b', surface: '#111113', text: '#e4e4e7', accent: '#22c55e' },
-  light: { background: '#ffffff', surface: '#f9fafb', text: '#111827', accent: '#16a34a' },
+  dark: { background: '#19191c', surface: '#232327', text: '#f5f5f6', accent: '#00e575' },
+  light: { background: '#f4f4f5', surface: '#ffffff', text: '#121214', accent: '#00733e' },
 }
 
 /** System font stacks: nothing is loaded from the network. `custom` is the uploaded file. */
 export const FONT_STACKS: Record<string, { label: string; stack: string }> = {
-  system: { label: 'Voltrus default (system UI)', stack: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" },
+  system: { label: 'Voltrus default (Plus Jakarta Sans)', stack: "'Plus Jakarta Sans', system-ui, -apple-system, 'Segoe UI', sans-serif" },
   sans: { label: 'Helvetica / Arial', stack: "'Helvetica Neue', Helvetica, Arial, 'Liberation Sans', sans-serif" },
   humanist: { label: 'Segoe UI / Noto Sans', stack: "'Segoe UI', 'Noto Sans', Ubuntu, Cantarell, 'Open Sans', 'Helvetica Neue', sans-serif" },
   rounded: { label: 'Rounded', stack: "ui-rounded, 'SF Pro Rounded', 'Arial Rounded MT', 'Arial Rounded MT Bold', 'Varela Round', Nunito, Quicksand, system-ui, sans-serif" },

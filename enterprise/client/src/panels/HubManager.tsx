@@ -21,7 +21,7 @@ function getSiteStatus(siteId: number, statuses: HubSiteStatus[]): SiteRunning {
 }
 
 function StatusDot({ status }: { status: SiteRunning }) {
-  const color = status === 'running' ? '#22c55e' : status === 'connecting' ? '#eab308' : '#ef4444'
+  const color = status === 'running' ? 'var(--ok)' : status === 'connecting' ? 'var(--warn)' : 'var(--crit)'
   return (
     <span style={{
       display: 'inline-block', width: 8, height: 8, borderRadius: '50%', background: color,
@@ -99,7 +99,7 @@ export function HubManager({ onClose, embedded }: { onClose: () => void; embedde
         <span style={{ color: 'var(--muted)', fontSize: 13 }}>
           {sites.length} site{sites.length !== 1 ? 's' : ''}
           {statuses.filter(s => s.running).length > 0 && (
-            <span style={{ color: '#22c55e', marginLeft: 8 }}>
+            <span style={{ color: 'var(--ok)', marginLeft: 8 }}>
               {statuses.filter(s => s.running).length} connected
             </span>
           )}

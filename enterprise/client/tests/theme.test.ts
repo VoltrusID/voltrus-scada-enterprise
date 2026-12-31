@@ -80,6 +80,6 @@ test('one brand accent is made readable in each theme', () => {
 
 test('a preview gets every variable so it does not inherit the page theme', () => {
   const css = themeCss({ theme: {} }, '.preview', true)
-  assert.match(css, /\.preview\[data-theme="dark"\] \{ --bg: #09090b;/)
-  assert.match(css, /\.preview\[data-theme="light"\] \{ --bg: #ffffff;/)
+  assert.match(css, /\.preview\[data-theme="dark"\] \{ --bg: #19191c;/)
+  assert.match(css, /\.preview\[data-theme="light"\] \{ --bg: #f4f4f5;/)
 })
